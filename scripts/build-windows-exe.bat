@@ -3,7 +3,7 @@ setlocal enabledelayedexpansion
 title ZEDCOM VideoAgent AI - Offline Windows EXE Builder
 
 echo ================================================================
-echo   ZEDCOM VideoAgent AI - Offline Setup & Portable EXE Builder
+echo   ZEDCOM VideoAgent AI - Offline Setup and Portable EXE Builder
 echo ================================================================
 echo.
 
@@ -17,16 +17,20 @@ if errorlevel 1 (
 )
 
 echo [1/4] Installing project dependencies...
-call npm install
+call npm install --no-audit --no-fund
 if errorlevel 1 (
-  echo [ERROR] npm install failed.
-  pause
-  exit /b 1
+  echo [WARN] Retrying dependency install with --legacy-peer-deps...
+  call npm install --legacy-peer-deps --no-audit --no-fund
+  if errorlevel 1 (
+    echo [ERROR] npm install failed.
+    pause
+    exit /b 1
+  )
 )
 
 echo [2/4] Ensuring Electron installer tools are installed...
 if not exist "node_modules\electron-builder" (
-  call npm install -D electron electron-builder
+  call npm install -D electron electron-builder --no-audit --no-fund
   if errorlevel 1 (
     echo [ERROR] Failed to install electron-builder.
     pause

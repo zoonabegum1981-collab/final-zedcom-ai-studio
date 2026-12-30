@@ -128,7 +128,7 @@ export function MovieScenesPanel({
   const [longTopic, setLongTopic] = useState('');
   const [targetSec, setTargetSec] = useState(75);
   const [expandedDirectingIds, setExpandedDirectingIds] = useState<Record<string, boolean>>({});
-  const totalSec = scenes.reduce((sum, s) => sum + Math.max(2, s.durationSec || 4), 0);
+  const totalSec = Math.round(scenes.reduce((sum, s) => sum + Math.max(0.8, s.durationSec || 3), 0) * 10) / 10;
   const voicedCount = scenes.filter((s) => Boolean(s.audioBase64)).length;
 
   const toggleDirecting = (sceneId: string) => {
@@ -610,12 +610,13 @@ export function MovieScenesPanel({
                     <span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500">Sec</span>
                     <input
                       type="number"
-                      min={2}
+                      min={0.8}
                       max={30}
+                      step={0.1}
                       value={scene.durationSec}
                       onChange={(e) =>
                         onUpdateScene(scene.id, {
-                          durationSec: Math.max(2, Math.min(30, Number(e.target.value) || 4)),
+                          durationSec: Math.max(0.8, Math.min(30, Number(e.target.value) || 3)),
                         })
                       }
                       className="w-full rounded-md border border-white/10 bg-[#18202C] px-2 py-1.5 font-mono text-[11px] text-white focus:border-[#E5484D] focus:outline-none"

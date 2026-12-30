@@ -19,7 +19,7 @@ export const LANGUAGE_OPTIONS: LanguageOption[] = [
     shortLabel: 'اردو',
     name: 'Urdu',
     ttsLang: 'ur-IN',
-    speechRate: 0.98,
+    speechRate: 1.0,
     dir: 'rtl',
     voicePattern: /ur[-_]?IN|ur[-_]?PK|^ur/i,
     sampleLine: (name) =>
@@ -31,7 +31,7 @@ export const LANGUAGE_OPTIONS: LanguageOption[] = [
     shortLabel: 'کٲشُر',
     name: 'Kashmiri',
     ttsLang: 'ur-IN',
-    speechRate: 0.96,
+    speechRate: 1.0,
     dir: 'rtl',
     voicePattern: /ks[-_]?IN|ur[-_]?IN|ur[-_]?PK|hi[-_]?IN|^ks/i,
     sampleLine: (name) =>
@@ -43,7 +43,7 @@ export const LANGUAGE_OPTIONS: LanguageOption[] = [
     shortLabel: 'ਪੰਜਾਬੀ',
     name: 'Punjabi',
     ttsLang: 'pa-IN',
-    speechRate: 0.98,
+    speechRate: 1.0,
     voicePattern: /pa[-_]?IN|^pa/i,
     sampleLine: (name) =>
       `ਸਤਿ ਸ੍ਰੀ ਅਕਾਲ! ਮੈਂ ${name} ਹਾਂ, ਇਹ ਮੇਰੀ ਆਵਾਜ਼ ਅਤੇ ਬੋਲਣ ਦੀ ਸਪੀਡ ਦਾ ਪ੍ਰੀਵਿਊ ਹੈ।`,
@@ -54,7 +54,7 @@ export const LANGUAGE_OPTIONS: LanguageOption[] = [
     shortLabel: 'हिंदी',
     name: 'Hindi',
     ttsLang: 'hi-IN',
-    speechRate: 0.98,
+    speechRate: 1.0,
     voicePattern: /hi[-_]?IN|^hi/i,
     sampleLine: (name) =>
       `नमस्ते, मैं ${name} हूँ! यह मेरी आवाज़ और बोलने की रफ़्तार का प्रीव्यू है।`,
@@ -65,7 +65,7 @@ export const LANGUAGE_OPTIONS: LanguageOption[] = [
     shortLabel: 'Hinglish',
     name: 'Hinglish',
     ttsLang: 'hi-IN',
-    speechRate: 0.98,
+    speechRate: 1.0,
     voicePattern: /hi[-_]?IN|^hi/i,
     sampleLine: (name) =>
       `Namaste, main ${name} hoon! Yeh meri awaaz aur speaking speed ka preview hai.`,
@@ -76,7 +76,7 @@ export const LANGUAGE_OPTIONS: LanguageOption[] = [
     shortLabel: 'EN',
     name: 'English',
     ttsLang: 'en-US',
-    speechRate: 1.06,
+    speechRate: 1.0,
     voicePattern: /en[-_]?US|^en/i,
     sampleLine: (name) =>
       `Hey, I am ${name}! This is how my voice sounds right now.`,
@@ -87,7 +87,7 @@ export const LANGUAGE_OPTIONS: LanguageOption[] = [
     shortLabel: 'ES',
     name: 'Spanish',
     ttsLang: 'es-ES',
-    speechRate: 1.02,
+    speechRate: 1.0,
     voicePattern: /es[-_]?ES|es[-_]?MX|es[-_]?US|^es/i,
     sampleLine: (name) =>
       `¡Hola! Soy ${name}. Así suena mi voz y mi ritmo al hablar.`,

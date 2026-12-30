@@ -396,37 +396,197 @@ export function createRealisticSkinTextures(
     hCtx.restore();
   }
 
-  // Groomed 5 o'clock shadow stubble follicles for masculine hosts (in albedo + height!)
+  // Anatomically contoured, groomed facial hair (5 o'clock shadow / designer stubble)
+  // Driven by the head mesh's actual equirectangular UV projection & character's hairHex.
+  const stubbleZones: Array<{ cx: number; cy: number; rx: number; ry: number; alpha: number }> = [];
   if (hasStubble) {
-    drawZone(size * 0.5, size * 0.705, size * 0.068, size * 0.095, 0.26, -48, -44, -38);
-    drawZone(size * 0.5, size * 0.605, size * 0.032, size * 0.014, 0.2, -44, -40, -34);
-    drawZone(size * 0.432, size * 0.642, size * 0.025, size * 0.075, 0.19, -44, -40, -34);
-    drawZone(size * 0.568, size * 0.642, size * 0.025, size * 0.075, 0.19, -44, -40, -34);
+    // Dynamic mouth center in canvas V matches buildAvatarRig.ts head scaling across modes
+    const mouthV = 0.65 - humanAmt * 0.009;
+    const lipHalfU = 0.052 - humanAmt * 0.006;
 
-    for (let i = 0; i < 11000; i++) {
-      const ang = rand() * Math.PI * 2;
-      const rad = Math.sqrt(rand());
-      const dx = Math.cos(ang) * rad * 0.066;
-      const dy = Math.sin(ang) * rad * 0.09;
-      const x = (0.5 + dx) * s;
-      const y = (0.695 + dy) * s;
-      if (Math.abs(dx) < 0.028 && dy > -0.075 && dy < -0.045) continue;
-      const fade = Math.max(0, 1 - rad * 1.04);
-      cCtx.fillStyle = `rgba(24,16,14,${fade * (0.06 + rand() * 0.08)})`;
-      cCtx.fillRect(x, y, 1.5, rand() > 0.6 ? 3 : 2);
+    // Derive natural hair/follicle color from the character's actual hairColor
+    const fBaseR = clampByte(hr * 0.62 + r * 0.14);
+    const fBaseG = clampByte(hg * 0.60 + g * 0.12);
+    const fBaseB = clampByte(hb * 0.58 + b * 0.11);
+    const fLightR = clampByte(hr * 0.88 + r * 0.24 + 14);
+    const fLightG = clampByte(hg * 0.86 + g * 0.22 + 12);
+    const fLightB = clampByte(hb * 0.84 + b * 0.20 + 10);
 
-      const fv = clampByte(128 + fade * 52);
-      hCtx.fillStyle = `rgb(${fv},${fv},${fv})`;
-      hCtx.fillRect((0.5 + dx) * size, (0.695 + dy) * size, 1, 2);
+    // Subtle skin-embedded follicle shadow (bluish-cool undertone right beneath hair roots, never muddy brown blobs)
+    const rootShiftR = clampByte(r - 22) - r;
+    const rootShiftG = clampByte(g - 20) - g;
+    const rootShiftB = clampByte(b - 14) - b;
+    drawZone(s * 0.5, s * (mouthV + 0.095), s * 0.072, s * 0.068, 0.14, rootShiftR, rootShiftG, rootShiftB);
+    drawZone(s * 0.5, s * (mouthV - 0.02), s * 0.036, s * 0.011, 0.13, rootShiftR, rootShiftG, rootShiftB);
+    drawZone(s * 0.415, s * (mouthV + 0.045), s * 0.038, s * 0.058, 0.11, rootShiftR, rootShiftG, rootShiftB);
+    drawZone(s * 0.585, s * (mouthV + 0.045), s * 0.038, s * 0.058, 0.11, rootShiftR, rootShiftG, rootShiftB);
+
+    stubbleZones.push(
+      { cx: 0.5, cy: mouthV + 0.095, rx: 0.078, ry: 0.074, alpha: 0.42 },
+      { cx: 0.5, cy: mouthV - 0.02, rx: 0.048, ry: 0.016, alpha: 0.34 },
+      { cx: 0.415, cy: mouthV + 0.042, rx: 0.056, ry: 0.068, alpha: 0.32 },
+      { cx: 0.585, cy: mouthV + 0.042, rx: 0.056, ry: 0.068, alpha: 0.32 }
+    );
+
+    const smooth01 = (edge0: number, edge1: number, x: number) => {
+      const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0 || 1e-5)));
+      return t * t * (3 - 2 * t);
+    };
+
+    // Evaluates exact facial-hair density [0..1] + growth vector (dx, dy) in equirectangular UV
+    const evalBeardField = (u: number, v: number): { density: number; dirX: number; dirY: number; len: number } => {
+      const du = u - 0.5;
+      const adu = Math.abs(du);
+      const sgn = du >= 0 ? 1 : -1;
+
+      // Hard lip vermilion cutout so zero hairs grow across the mouth
+      const lipRx = lipHalfU * 1.02;
+      const lipRy = 0.022;
+      const lipDv = (v - mouthV) / lipRy;
+      const lipDu = adu / lipRx;
+      if (lipDu * lipDu + lipDv * lipDv < 1.0) {
+        return { density: 0, dirX: 0, dirY: 1, len: 0 };
+      }
+
+      let density = 0;
+      let dirX = sgn * 0.16;
+      let dirY = 0.98;
+      let len = 1.0;
+
+      // 1) Mustache arch curving naturally above the upper lip with subtle philtrum parting
+      const mArcV = mouthV - 0.021 + Math.pow(adu / 0.068, 1.8) * 0.028;
+      const mBand = Math.exp(-Math.pow((v - mArcV) / 0.0115, 2));
+      const mSpan = 1 - smooth01(0.046, 0.068, adu);
+      const philtrumPart = 0.72 + 0.28 * smooth01(0.002, 0.013, adu);
+      const mustD = mBand * mSpan * philtrumPart * (v < mouthV + 0.008 ? 1 : 0);
+      if (mustD > density) {
+        density = mustD * 0.95;
+        dirX = sgn * (0.28 + adu * 9.0);
+        dirY = 0.85;
+        len = 1.08;
+      }
+
+      // 2) Sculpted soul patch right below center lower lip
+      const spV = v - (mouthV + 0.036);
+      const spD =
+        Math.exp(-Math.pow(adu / 0.0145, 2)) *
+        Math.exp(-Math.pow(spV / 0.016, 2)) *
+        smooth01(mouthV + 0.019, mouthV + 0.026, v);
+      if (spD > density) {
+        density = spD * 0.9;
+        dirX = sgn * 0.08;
+        dirY = 1.0;
+        len = 0.96;
+      }
+
+      // 3) Main cheek-to-chin-to-sideburn beard mask with crisp anatomical cheek line
+      // Cheek line sweeps from high sideburn (adu=0.165, v=0.505) smoothly down past cheekbone to mouth corner (adu=0.052, v=0.64)
+      const sideburnT = smooth01(0.058, 0.17, adu);
+      const cheekLineV = mouthV + 0.016 - Math.pow(sideburnT, 0.92) * 0.135;
+      // Clean bare cheek patches flanking the soul patch for crisp groomed stubble
+      const lowerGapMask =
+        1 -
+        Math.exp(-Math.pow((adu - 0.038) / 0.018, 2)) *
+          Math.exp(-Math.pow((v - (mouthV + 0.038)) / 0.018, 2)) *
+          0.78;
+
+      const belowCheek = smooth01(cheekLineV - 0.012, cheekLineV + 0.018, v);
+      const outerSideburn = 1 - smooth01(0.155, 0.195, adu);
+      // Soft neckline fade beneath the jawline (zero floating chin circle!)
+      const neckEndV = 0.825 - Math.pow(adu / 0.18, 1.4) * 0.055;
+      const aboveNeck = 1 - smooth01(neckEndV - 0.068, neckEndV + 0.018, v);
+      // Extra fullness along chin/mandible jaw curve
+      const jawBoost = 0.76 + 0.24 * smooth01(mouthV + 0.03, mouthV + 0.095, v) * (1 - smooth01(0.75, 0.82, v));
+      // Taper density softly near upper cheeks so cheek line reads crisp yet organic
+      const cheekFade = 0.42 + 0.58 * smooth01(cheekLineV - 0.004, cheekLineV + 0.048, v);
+
+      const beardD = belowCheek * outerSideburn * aboveNeck * lowerGapMask * jawBoost * cheekFade;
+      if (beardD > density) {
+        density = beardD;
+        // Cheek/sideburn hairs sweep downward and slightly backward along the jaw
+        dirX = sgn * (0.1 + sideburnT * 0.26);
+        dirY = 0.96 - sideburnT * 0.08;
+        len = 0.85 + 0.3 * smooth01(mouthV + 0.02, mouthV + 0.1, v);
+      }
+
+      // Normalize growth vector
+      const mag = Math.hypot(dirX, dirY) || 1;
+      return { density: Math.max(0, Math.min(1, density)), dirX: dirX / mag, dirY: dirY / mag, len };
+    };
+
+    cCtx.save();
+    cCtx.lineCap = 'round';
+    hCtx.save();
+    hCtx.lineCap = 'round';
+
+    const follicleAttempts = 46000;
+    let drawn = 0;
+    for (let i = 0; i < follicleAttempts && drawn < 28000; i++) {
+      // Stratified sampling covering cheeks, sideburns, upper lip, chin & upper neck
+      const u = 0.305 + rand() * 0.39;
+      const v = 0.49 + rand() * 0.355;
+      const field = evalBeardField(u, v);
+      if (field.density < 0.04 || rand() > Math.pow(field.density, 0.72)) continue;
+      drawn++;
+
+      const x = u * s;
+      const y = v * s;
+      // Organic angular jitter so bristles read like natural real hair growth
+      const jitter = (rand() - 0.5) * 0.38;
+      const cosJ = Math.cos(jitter);
+      const sinJ = Math.sin(jitter);
+      const dx = field.dirX * cosJ - field.dirY * sinJ;
+      const dy = field.dirX * sinJ + field.dirY * cosJ;
+
+      const strokeLen = (2.1 + rand() * 2.9) * field.len * (s / 2048);
+      const strokeW = (0.72 + rand() * 0.58) * (s / 2048);
+      // 14% subtle lighter catchlight hairs break up dark patches naturally
+      const isHighlight = rand() > 0.86;
+      const colR = isHighlight ? fLightR : fBaseR;
+      const colG = isHighlight ? fLightG : fBaseG;
+      const colB = isHighlight ? fLightB : fBaseB;
+      const alpha = field.density * (isHighlight ? 0.24 + rand() * 0.2 : 0.34 + rand() * 0.32);
+
+      // Tiny recessed root pore dot at hair origin
+      if (rand() > 0.38) {
+        cCtx.fillStyle = `rgba(${fBaseR},${fBaseG},${fBaseB},${alpha * 0.52})`;
+        cCtx.fillRect(x - 0.6, y - 0.6, 1.2, 1.2);
+      }
+
+      // Directional tapered hair stroke (fuller root -> fine tip)
+      cCtx.strokeStyle = `rgba(${colR},${colG},${colB},${alpha})`;
+      cCtx.lineWidth = strokeW;
+      cCtx.beginPath();
+      cCtx.moveTo(x, y);
+      cCtx.lineTo(x + dx * strokeLen, y + dy * strokeLen);
+      cCtx.stroke();
+
+      // Mirror fine bristle ridge onto normal heightfield (every other hair for crisp non-noisy Sobel normal)
+      if ((drawn & 1) === 0) {
+        const hx = u * size;
+        const hy = v * size;
+        const hLen = strokeLen * (size / s) * 1.15;
+        const hv = clampByte(128 + field.density * (isHighlight ? 78 : 62));
+        hCtx.strokeStyle = `rgba(${hv},${hv},${hv},${0.55 + field.density * 0.35})`;
+        hCtx.lineWidth = 0.85;
+        hCtx.beginPath();
+        hCtx.moveTo(hx, hy);
+        hCtx.lineTo(hx + dx * hLen, hy + dy * hLen);
+        hCtx.stroke();
+      }
     }
+
+    cCtx.restore();
+    hCtx.restore();
   }
 
-  // 1024×1024 calibrated roughness map (velvety matte jaw/neck ~0.72, satin human T-zone sheen ~0.32)
+  // 1024×1024 calibrated roughness map (true physical skin values when material.roughness ~0.92–1.0:
+  // velvety matte jaw/neck/cheeks ~0.72–0.78, soft satin human T-zone sheen ~0.42–0.50)
   const roughCanvas = document.createElement('canvas');
   roughCanvas.width = size;
   roughCanvas.height = size;
   const rCtx = roughCanvas.getContext('2d')!;
-  rCtx.fillStyle = humanAmt > 0 ? '#C2C2C2' : '#B6B6B6';
+  rCtx.fillStyle = humanAmt > 0 ? '#CACACA' : '#BEBEBE';
   rCtx.fillRect(0, 0, size, size);
 
   const glossZone = (cx: number, cy: number, rx: number, ry: number, alpha: number) => {
@@ -434,27 +594,42 @@ export function createRealisticSkinTextures(
     rCtx.translate(cx, cy);
     rCtx.scale(rx, ry);
     const gr = rCtx.createRadialGradient(0, 0, 0.08, 0, 0, 1);
-    gr.addColorStop(0, `rgba(68,68,68,${alpha})`);
-    gr.addColorStop(1, 'rgba(182,182,182,0)');
+    gr.addColorStop(0, `rgba(104,104,104,${alpha})`);
+    gr.addColorStop(1, 'rgba(202,202,202,0)');
     rCtx.fillStyle = gr;
     rCtx.beginPath();
     rCtx.arc(0, 0, 1, 0, Math.PI * 2);
     rCtx.fill();
     rCtx.restore();
   };
-  glossZone(size * 0.5, size * 0.355, size * 0.08, size * 0.1, 0.56);
-  glossZone(size * 0.5, size * 0.5, size * 0.024, size * 0.06, 0.78);
-  glossZone(size * 0.438, size * 0.515, size * 0.042, size * 0.048, 0.46);
-  glossZone(size * 0.562, size * 0.515, size * 0.042, size * 0.048, 0.46);
-  glossZone(size * 0.5, size * 0.655, size * 0.032, size * 0.038, 0.48);
+  glossZone(size * 0.5, size * 0.355, size * 0.08, size * 0.1, 0.58);
+  glossZone(size * 0.5, size * 0.5, size * 0.024, size * 0.06, 0.72);
+  glossZone(size * 0.438, size * 0.515, size * 0.042, size * 0.048, 0.48);
+  glossZone(size * 0.562, size * 0.515, size * 0.042, size * 0.048, 0.48);
+  glossZone(size * 0.5, size * 0.655, size * 0.032, size * 0.038, 0.46);
 
-  // Subtle high-frequency pore roughness breakup so specular highlights sparkle organically
-  const rBreakup = humanAmt > 0 ? 30000 : 18000;
+  // Stubble scatters light more diffusely than bare skin — raise roughness across groomed beard area
+  for (const z of stubbleZones) {
+    rCtx.save();
+    rCtx.translate(z.cx * size, z.cy * size);
+    rCtx.scale(z.rx * size, z.ry * size);
+    const rg = rCtx.createRadialGradient(0, 0, 0.1, 0, 0, 1);
+    rg.addColorStop(0, `rgba(232,232,232,${z.alpha})`);
+    rg.addColorStop(1, 'rgba(232,232,232,0)');
+    rCtx.fillStyle = rg;
+    rCtx.beginPath();
+    rCtx.arc(0, 0, 1, 0, Math.PI * 2);
+    rCtx.fill();
+    rCtx.restore();
+  }
+
+  // Subtle high-frequency pore roughness breakup so specular highlights scatter naturally
+  const rBreakup = humanAmt > 0 ? 32000 : 18000;
   for (let i = 0; i < rBreakup; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const v = clampByte(154 + (rand() - 0.5) * 74);
-    rCtx.fillStyle = `rgba(${v},${v},${v},0.18)`;
+    const v = clampByte(178 + (rand() - 0.5) * 62);
+    rCtx.fillStyle = `rgba(${v},${v},${v},0.2)`;
     rCtx.fillRect(x, y, 2, 2);
   }
 
@@ -708,15 +883,25 @@ export function createRealisticEyeTexture(
   const rand = seededRand(4217);
 
   // Subtle warm-ivory human sclera (never sterile flat #FFFFFF)
-  ctx.fillStyle = humanAmt > 0.5 ? '#E6DFD6' : '#F3F0EB';
+  ctx.fillStyle = humanAmt > 0.5 ? '#E5DDD4' : '#F2EFEA';
   ctx.fillRect(0, 0, size, size);
 
-  const sclGrad = ctx.createRadialGradient(cx, cy, size * 0.1, cx, cy, size * 0.44);
-  sclGrad.addColorStop(0, 'rgba(255,253,249,0.22)');
-  sclGrad.addColorStop(0.55, 'rgba(218,198,190,0.24)');
-  sclGrad.addColorStop(1, 'rgba(156,118,112,0.52)');
+  const sclGrad = ctx.createRadialGradient(cx, cy, size * 0.095, cx, cy, size * 0.44);
+  sclGrad.addColorStop(0, 'rgba(255,253,249,0.28)');
+  sclGrad.addColorStop(0.48, 'rgba(222,202,192,0.22)');
+  sclGrad.addColorStop(0.8, 'rgba(186,140,132,0.38)');
+  sclGrad.addColorStop(1, 'rgba(148,100,98,0.58)');
   ctx.fillStyle = sclGrad;
   ctx.fillRect(0, 0, size, size);
+
+  // Soft warm-pink caruncle corner blush creeping gently from inner & outer canthus
+  for (const side of [-1, 1] as const) {
+    const cg = ctx.createRadialGradient(cx + side * size * 0.25, cy + size * 0.015, 8, cx + side * size * 0.25, cy + size * 0.015, size * 0.14);
+    cg.addColorStop(0, `rgba(196,112,108,${0.26 + humanAmt * 0.12})`);
+    cg.addColorStop(1, 'rgba(196,112,108,0)');
+    ctx.fillStyle = cg;
+    ctx.fillRect(0, 0, size, size);
+  }
 
   // Fine realistic branching scleral capillaries creeping inward from nasal/temporal corners
   const vesselCount = Math.round(38 + humanAmt * 28);
@@ -913,158 +1098,338 @@ export interface HairTextureSet {
 }
 
 export function createHairStrandTextures(baseHex: string, maxAnisotropy = 8): HairTextureSet {
-  const cacheKey = `${baseHex}|${maxAnisotropy}`;
+  const aniso = Math.max(1, Math.min(16, maxAnisotropy));
+  const cacheKey = `${baseHex}|${aniso}|hr2k`;
   const cached = hairTexCache.get(cacheKey);
   if (cached) return cached;
 
-  const w = 2048;
-  const h = 1024;
-  const normW = 1024;
-  const normH = 512;
+  // Matched full 2048×2048 resolution across albedo, normal, roughness & alpha so close-ups
+  // show crisp individual hair fibers with zero blurry half-res normal map mush.
+  const size = 2048;
   const [rawR, rawG, rawB] = hexToRgb(baseHex);
-  const r = clampByte(rawR * 0.9);
-  const g = clampByte(rawG * 0.88);
-  const b = clampByte(rawB * 0.85);
-  const rand = seededRand(rawR * 3 + rawG * 19 + rawB * 41);
+  const r = clampByte(rawR * 0.94);
+  const g = clampByte(rawG * 0.92);
+  const b = clampByte(rawB * 0.89);
+  const rand = seededRand(rawR * 3 + rawG * 19 + rawB * 41 + 17);
 
   const cCanvas = document.createElement('canvas');
-  cCanvas.width = w;
-  cCanvas.height = h;
+  cCanvas.width = size;
+  cCanvas.height = size;
   const cCtx = cCanvas.getContext('2d')!;
-  cCtx.fillStyle = `rgb(${clampByte(r * 0.52)},${clampByte(g * 0.5)},${clampByte(b * 0.48)})`;
-  cCtx.fillRect(0, 0, w, h);
-
-  // Realistic melanin root-to-tip depth gradient (no flat painted stripe — shader handles sheen)
-  const bandGrad = cCtx.createLinearGradient(0, 0, 0, h);
-  bandGrad.addColorStop(0, 'rgba(8,5,4,0.68)');
-  bandGrad.addColorStop(0.18, 'rgba(14,8,6,0.22)');
-  bandGrad.addColorStop(0.55, 'rgba(255,228,192,0.06)');
-  bandGrad.addColorStop(0.86, 'rgba(255,214,168,0.12)');
-  bandGrad.addColorStop(1, 'rgba(255,224,186,0.18)');
-  cCtx.fillStyle = bandGrad;
-  cCtx.fillRect(0, 0, w, h);
+  cCtx.fillStyle = `rgb(${clampByte(r * 0.44)},${clampByte(g * 0.41)},${clampByte(b * 0.39)})`;
+  cCtx.fillRect(0, 0, size, size);
 
   const bCanvas = document.createElement('canvas');
-  bCanvas.width = normW;
-  bCanvas.height = normH;
+  bCanvas.width = size;
+  bCanvas.height = size;
   const bCtx = bCanvas.getContext('2d')!;
-  bCtx.fillStyle = '#585858';
-  bCtx.fillRect(0, 0, normW, normH);
+  bCtx.fillStyle = '#6E6E6E';
+  bCtx.fillRect(0, 0, size, size);
 
   const rCanvas = document.createElement('canvas');
-  rCanvas.width = normW;
-  rCanvas.height = normH;
+  rCanvas.width = size;
+  rCanvas.height = size;
   const rCtx = rCanvas.getContext('2d')!;
-  rCtx.fillStyle = '#828282';
-  rCtx.fillRect(0, 0, normW, normH);
+  // Matte crevice base (~0.78 roughness) so glossy strand crests stand out naturally
+  rCtx.fillStyle = '#C8C8C8';
+  rCtx.fillRect(0, 0, size, size);
 
-  // Feathered strand alpha cutout map for realistic wispy hair cards & tapered tips
-  const aCanvas = document.createElement('canvas');
-  aCanvas.width = 1024;
-  aCanvas.height = 1024;
-  const aCtx = aCanvas.getContext('2d')!;
-  aCtx.fillStyle = '#000000';
-  aCtx.fillRect(0, 0, 1024, 1024);
+  // 64 cohesive multi-scale hair-lock bundles (deep crevice AO + soft rounded silky crest)
+  const bundleCount = 64;
+  const bundleWaves: number[] = [];
+  const bundlePhases: number[] = [];
+  const bundleWidths: number[] = [];
+  let cursorX = 0;
+  for (let bi = 0; bi < bundleCount; bi++) {
+    const bw = (size / bundleCount) * (0.76 + rand() * 0.48);
+    bundleWidths.push(bw);
+    bundleWaves.push((rand() - 0.5) * 34);
+    bundlePhases.push(rand() * Math.PI * 2);
 
-  // 34,000 ultra-fine multi-tone human hair fibers on 2048x1024 albedo for silky close-up strands
-  for (let i = 0; i < 34000; i++) {
-    const x = rand() * w;
-    const isHighlight = rand() > 0.81;
-    const isWarmTip = rand() > 0.7;
-    const isDeepShadow = !isHighlight && rand() > 0.54;
-    const shift = isHighlight
-      ? 52 + rand() * 58
-      : isDeepShadow
-        ? -44 - rand() * 36
-        : (rand() - 0.5) * 42;
-    const cp1 = (rand() - 0.5) * 44;
-    const cp2 = (rand() - 0.5) * 52;
-    const endDrift = (rand() - 0.5) * 30;
+    const bx = cursorX;
+    cursorX += bw;
 
-    const hr = isHighlight ? r + shift * 1.18 : isWarmTip ? r + shift * 1.06 : r + shift;
-    const hg = isHighlight ? g + shift * 0.94 : isWarmTip ? g + shift * 0.94 : g + shift * 0.94;
-    const hb = isHighlight ? b + shift * 0.58 : b + shift * 0.86;
-    cCtx.strokeStyle = `rgba(${clampByte(hr)},${clampByte(hg)},${clampByte(hb)},${0.42 + rand() * 0.48})`;
-    cCtx.lineWidth = isHighlight ? 0.75 + rand() * 1.35 : 0.95 + rand() * 2.1;
+    const bg = cCtx.createLinearGradient(bx, 0, bx + bw, 0);
+    bg.addColorStop(0, 'rgba(0,0,0,0.42)');
+    bg.addColorStop(0.22, 'rgba(0,0,0,0.08)');
+    bg.addColorStop(0.5, 'rgba(255,238,214,0.12)');
+    bg.addColorStop(0.78, 'rgba(0,0,0,0.09)');
+    bg.addColorStop(1, 'rgba(0,0,0,0.42)');
+    cCtx.fillStyle = bg;
+    cCtx.fillRect(bx, 0, bw + 1, size);
+
+    const ng = bCtx.createLinearGradient(bx, 0, bx + bw, 0);
+    ng.addColorStop(0, '#3C3C3C');
+    ng.addColorStop(0.26, '#848484');
+    ng.addColorStop(0.5, '#C4C4C4');
+    ng.addColorStop(0.74, '#848484');
+    ng.addColorStop(1, '#3C3C3C');
+    bCtx.fillStyle = ng;
+    bCtx.fillRect(bx, 0, bw + 1, size);
+
+    const rg = rCtx.createLinearGradient(bx, 0, bx + bw, 0);
+    rg.addColorStop(0, '#DFDFDF');
+    rg.addColorStop(0.5, '#9C9C9C');
+    rg.addColorStop(1, '#DFDFDF');
+    rCtx.fillStyle = rg;
+    rCtx.fillRect(bx, 0, bw + 1, size);
+  }
+
+  // Precompute cumulative bundle start offsets
+  const bundleStarts: number[] = [];
+  let acc = 0;
+  for (let bi = 0; bi < bundleCount; bi++) {
+    bundleStarts.push(acc);
+    acc += bundleWidths[bi];
+  }
+  const scaleX = size / acc;
+
+  // 42,000 crisp individual micro-strands aligned smoothly to their parent hair lock
+  const strandCount = 42000;
+  for (let i = 0; i < strandCount; i++) {
+    const bIdx = Math.floor(rand() * bundleCount);
+    const bx = bundleStarts[bIdx] * scaleX;
+    const bw = bundleWidths[bIdx] * scaleX;
+    const localU = rand();
+    const x = bx + localU * bw;
+
+    const ridge = Math.sin(localU * Math.PI);
+    const isFineHighlight = ridge > 0.42 && rand() > 0.8;
+    const isMidSheen = !isFineHighlight && ridge > 0.3 && rand() > 0.52;
+    const isDeepShadow = !isFineHighlight && !isMidSheen && (ridge < 0.28 || rand() > 0.55);
+
+    const shift = isFineHighlight
+      ? 42 + rand() * 44
+      : isMidSheen
+        ? 14 + rand() * 20
+        : isDeepShadow
+          ? -28 - rand() * 28
+          : (rand() - 0.5) * 18;
+
+    const waveAmp = bundleWaves[bIdx];
+    const phase = bundlePhases[bIdx];
+    const cp1 = waveAmp * 0.82 + Math.sin(phase) * 10 + (rand() - 0.5) * 8;
+    const cp2 = -waveAmp * 0.52 + Math.cos(phase) * 11 + (rand() - 0.5) * 9;
+    const endDrift = waveAmp * 0.22 + (rand() - 0.5) * 12;
+
+    // Slight natural warm melanin sheen on sunlit highlights, richer cool undertones in shadows
+    const hr = isFineHighlight ? r + shift * 1.14 : isMidSheen ? r + shift * 1.05 : r + shift;
+    const hg = isFineHighlight ? g + shift * 0.96 : isMidSheen ? g + shift * 0.97 : g + shift * 0.95;
+    const hb = isFineHighlight ? b + shift * 0.7 : b + shift * 0.88;
+
+    cCtx.strokeStyle = `rgba(${clampByte(hr)},${clampByte(hg)},${clampByte(hb)},${0.56 + rand() * 0.38})`;
+    cCtx.lineWidth = isFineHighlight ? 0.65 + rand() * 0.85 : 0.85 + rand() * 1.35;
     cCtx.beginPath();
     cCtx.moveTo(x, 0);
-    cCtx.bezierCurveTo(x + cp1, h * 0.34, x + cp2, h * 0.68, x + endDrift, h);
+    cCtx.bezierCurveTo(x + cp1, size * 0.33, x + cp2, size * 0.67, x + endDrift, size);
     cCtx.stroke();
 
-    if (i < 18000) {
-      const nx = x * 0.5;
-      const ncp1 = cp1 * 0.5;
-      const ncp2 = cp2 * 0.5;
-      const ndrift = endDrift * 0.5;
-      const bv = isDeepShadow ? clampByte(62 + rand() * 36) : isHighlight ? clampByte(192 + rand() * 58) : clampByte(128 + shift * 2.4);
-      bCtx.strokeStyle = `rgb(${bv},${bv},${bv})`;
-      bCtx.lineWidth = 0.7 + rand() * 1.2;
+    // Matched high-res height & roughness grooves for every major fiber cluster
+    if (i < 24000) {
+      const bv = isDeepShadow
+        ? clampByte(66 + rand() * 34)
+        : isFineHighlight
+          ? clampByte(192 + rand() * 44)
+          : clampByte(126 + shift * 1.3);
+      bCtx.strokeStyle = `rgba(${bv},${bv},${bv},0.68)`;
+      bCtx.lineWidth = 0.75 + rand() * 1.25;
       bCtx.beginPath();
-      bCtx.moveTo(nx, 0);
-      bCtx.bezierCurveTo(nx + ncp1, normH * 0.34, nx + ncp2, normH * 0.68, nx + ndrift, normH);
+      bCtx.moveTo(x, 0);
+      bCtx.bezierCurveTo(x + cp1, size * 0.33, x + cp2, size * 0.67, x + endDrift, size);
       bCtx.stroke();
 
-      const rv = isHighlight ? clampByte(52 + rand() * 26) : isDeepShadow ? clampByte(158 + rand() * 44) : clampByte(94 + rand() * 36);
-      rCtx.strokeStyle = `rgb(${rv},${rv},${rv})`;
-      rCtx.lineWidth = 0.8 + rand() * 1.1;
+      const rv = isFineHighlight
+        ? clampByte(106 + rand() * 28)
+        : isDeepShadow
+          ? clampByte(224 + rand() * 26)
+          : clampByte(154 + rand() * 30);
+      rCtx.strokeStyle = `rgba(${rv},${rv},${rv},0.62)`;
+      rCtx.lineWidth = 0.8 + rand() * 1.2;
       rCtx.beginPath();
-      rCtx.moveTo(nx, 0);
-      rCtx.bezierCurveTo(nx + ncp1, normH * 0.34, nx + ncp2, normH * 0.68, nx + ndrift, normH);
+      rCtx.moveTo(x, 0);
+      rCtx.bezierCurveTo(x + cp1, size * 0.33, x + cp2, size * 0.67, x + endDrift, size);
       rCtx.stroke();
     }
   }
 
-  // 700 crisp multi-bundle tapered alpha strands with fine edge wisps & varied tip lengths
-  for (let i = 0; i < 700; i++) {
-    const u = rand();
-    const centerBias = Math.exp(-Math.pow((u - 0.5) / 0.36, 2));
-    if (rand() > centerBias * 0.9 + 0.12) continue;
-    const ax = u * 1024;
-    const rootFade = rand() * 14;
-    const tipEnd = 1024 * (0.42 + centerBias * 0.36 + rand() * 0.28);
-    const cp1x = ax + (rand() - 0.5) * 38;
-    const cp2x = ax + (rand() - 0.5) * 48;
-    const endX = ax + (rand() - 0.5) * 30;
-    const aGrad = aCtx.createLinearGradient(0, rootFade, 0, Math.min(1024, tipEnd));
-    aGrad.addColorStop(0, 'rgba(255,255,255,0.94)');
-    aGrad.addColorStop(0.55, 'rgba(255,255,255,0.98)');
-    aGrad.addColorStop(0.84, 'rgba(255,255,255,0.68)');
-    aGrad.addColorStop(1, 'rgba(255,255,255,0)');
-    aCtx.strokeStyle = aGrad;
-    aCtx.lineWidth = 1.6 + rand() * 3.4 * (0.45 + centerBias * 0.65);
-    aCtx.lineCap = 'round';
+  // Subtle sunlit micro-streaks (natural organic balayage depth, zero painted stripes)
+  for (let s = 0; s < 420; s++) {
+    const sx = rand() * size;
+    const sw = (rand() - 0.5) * 26;
+    const sunGrad = cCtx.createLinearGradient(sx, 0, sx + sw, size);
+    sunGrad.addColorStop(0, 'rgba(255,232,196,0)');
+    sunGrad.addColorStop(0.28, `rgba(255,236,204,${0.05 + rand() * 0.08})`);
+    sunGrad.addColorStop(0.75, `rgba(255,224,182,${0.08 + rand() * 0.1})`);
+    sunGrad.addColorStop(1, 'rgba(255,214,172,0)');
+    cCtx.strokeStyle = sunGrad;
+    cCtx.lineWidth = 0.9 + rand() * 1.5;
+    cCtx.beginPath();
+    cCtx.moveTo(sx, size * (0.06 + rand() * 0.12));
+    cCtx.bezierCurveTo(
+      sx + sw * 0.6,
+      size * 0.4,
+      sx - sw * 0.4,
+      size * 0.72,
+      sx + sw,
+      size * (0.9 + rand() * 0.08)
+    );
+    cCtx.stroke();
+  }
+
+  // Realistic melanin root-to-tip depth gradient (richer scalp roots, soft sunlit ends)
+  const bandGrad = cCtx.createLinearGradient(0, 0, 0, size);
+  bandGrad.addColorStop(0, 'rgba(6,4,3,0.46)');
+  bandGrad.addColorStop(0.14, 'rgba(10,7,5,0.16)');
+  bandGrad.addColorStop(0.45, 'rgba(255,236,210,0.03)');
+  bandGrad.addColorStop(0.84, 'rgba(255,224,188,0.1)');
+  bandGrad.addColorStop(1, 'rgba(255,228,196,0.14)');
+  cCtx.fillStyle = bandGrad;
+  cCtx.fillRect(0, 0, size, size);
+
+  // Full 2048×2048 salon-feathered individual-lock alpha cutout map:
+  // Soft invisible root fade -> layered flowing tapered locks -> natural narrow tip splits -> fine flyaways!
+  const aCanvas = document.createElement('canvas');
+  aCanvas.width = size;
+  aCanvas.height = size;
+  const aCtx = aCanvas.getContext('2d')!;
+  aCtx.fillStyle = '#000000';
+  aCtx.fillRect(0, 0, size, size);
+
+  // 1) Compact inner density core (smaller & softer than old flat paddle so locks define silhouette!)
+  aCtx.save();
+  aCtx.beginPath();
+  aCtx.moveTo(size * 0.24, 0);
+  aCtx.bezierCurveTo(size * 0.16, size * 0.14, size * 0.14, size * 0.36, size * 0.18, size * 0.58);
+  aCtx.quadraticCurveTo(size * 0.24, size * 0.72, size * 0.5, size * 0.78);
+  aCtx.quadraticCurveTo(size * 0.76, size * 0.72, size * 0.82, size * 0.58);
+  aCtx.bezierCurveTo(size * 0.86, size * 0.36, size * 0.84, size * 0.14, size * 0.76, 0);
+  aCtx.closePath();
+  const coreGrad = aCtx.createLinearGradient(0, 0, 0, size * 0.8);
+  coreGrad.addColorStop(0, 'rgba(255,255,255,0.28)');
+  coreGrad.addColorStop(0.06, 'rgba(255,255,255,0.92)');
+  coreGrad.addColorStop(0.56, 'rgba(255,255,255,0.94)');
+  coreGrad.addColorStop(0.78, 'rgba(255,255,255,0.28)');
+  coreGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  aCtx.fillStyle = coreGrad;
+  aCtx.fill();
+  aCtx.restore();
+
+  // 2) 38 layered flowing tapered hair-lock ribbons creating authentic separated salon silhouettes
+  aCtx.lineCap = 'round';
+  for (let li = 0; li < 38; li++) {
+    const t = li / 37;
+    const centerBias = Math.sin(t * Math.PI);
+    const startX = size * (0.13 + t * 0.74) + (rand() - 0.5) * 32;
+    const startY = (1 - centerBias) * size * 0.08;
+    const endY = size * (0.52 + centerBias * 0.44) + (rand() - 0.5) * 140;
+    const endX = size * 0.5 + (startX - size * 0.5) * (0.44 + centerBias * 0.32) + (rand() - 0.5) * 64;
+    const lockW = 24 + centerBias * 38 + rand() * 24;
+    const midX = (startX + endX) * 0.5 + (rand() - 0.5) * 60;
+    const midY = (startY + endY) * 0.52;
+
+    const lGrad = aCtx.createLinearGradient(startX, startY, endX, Math.min(size - 8, endY));
+    lGrad.addColorStop(0, 'rgba(255,255,255,0.42)');
+    lGrad.addColorStop(0.08, 'rgba(255,255,255,0.98)');
+    lGrad.addColorStop(0.62, 'rgba(255,255,255,0.94)');
+    lGrad.addColorStop(0.86, 'rgba(255,255,255,0.48)');
+    lGrad.addColorStop(1, 'rgba(255,255,255,0)');
+
+    // Draw broad upper lock body tapering into a crisp feathered tip
+    aCtx.strokeStyle = lGrad;
+    aCtx.lineWidth = lockW;
     aCtx.beginPath();
-    aCtx.moveTo(ax, rootFade);
-    aCtx.bezierCurveTo(cp1x, tipEnd * 0.33, cp2x, tipEnd * 0.68, endX, Math.min(1024, tipEnd));
+    aCtx.moveTo(startX, startY);
+    aCtx.quadraticCurveTo(midX, midY, endX, Math.min(size - 8, endY));
+    aCtx.stroke();
+
+    // Inner razor-fine lock tip filament extending slightly beyond body
+    aCtx.lineWidth = Math.max(4, lockW * 0.24);
+    aCtx.beginPath();
+    aCtx.moveTo(midX, midY);
+    aCtx.quadraticCurveTo(
+      endX + (rand() - 0.5) * 18,
+      Math.min(size - 4, endY + 24),
+      endX + (rand() - 0.5) * 26,
+      Math.min(size - 2, endY + 72)
+    );
     aCtx.stroke();
   }
 
-  // Ensure crisp scalp-side anchor density on top edge of cards so roots never look sparse
-  const rootAnchorGrad = aCtx.createLinearGradient(0, 0, 0, 210);
-  rootAnchorGrad.addColorStop(0, 'rgba(255,255,255,0.96)');
-  rootAnchorGrad.addColorStop(0.6, 'rgba(255,255,255,0.42)');
-  rootAnchorGrad.addColorStop(1, 'rgba(255,255,255,0)');
-  aCtx.fillStyle = rootAnchorGrad;
-  aCtx.fillRect(150, 0, 724, 210);
+  // 3) 340 razor-fine wispy flyaway strands flanking both outer borders & lower feathered ends
+  for (let i = 0; i < 340; i++) {
+    const isBottomWisp = i >= 220;
+    const side = i % 2 === 0 ? 1 : -1;
+    const u = isBottomWisp ? 0.22 + rand() * 0.56 : 0.5 + side * (0.28 + rand() * 0.19);
+    const ax = u * size;
+    const startY = isBottomWisp ? size * (0.38 + rand() * 0.24) : size * (0.02 + rand() * 0.16);
+    const tipEnd = Math.min(
+      size - 4,
+      isBottomWisp
+        ? size * (0.76 + rand() * 0.23)
+        : size * (0.42 + (1 - Math.abs(u - 0.5) * 1.8) * 0.54 + rand() * 0.08)
+    );
+    const endX = isBottomWisp ? ax + (rand() - 0.5) * 90 : ax - side * (42 + rand() * 110);
+    const aGrad = aCtx.createLinearGradient(0, startY, 0, tipEnd);
+    aGrad.addColorStop(0, 'rgba(255,255,255,0.68)');
+    aGrad.addColorStop(0.68, 'rgba(255,255,255,0.58)');
+    aGrad.addColorStop(1, 'rgba(255,255,255,0)');
+    aCtx.strokeStyle = aGrad;
+    aCtx.lineWidth = 2.6 + rand() * 4.6;
+    aCtx.beginPath();
+    aCtx.moveTo(ax, startY);
+    aCtx.quadraticCurveTo(
+      (ax + endX) * 0.5 + (rand() - 0.5) * 54,
+      (startY + tipEnd) * 0.54,
+      endX,
+      tipEnd
+    );
+    aCtx.stroke();
+  }
 
-  const normalCanvas = heightCanvasToNormalCanvas(bCanvas, 4.8, true);
+  // 4) Carve crisp negative-space notches separating lower lock tips (eliminates blunt card bottoms)
+  aCtx.globalCompositeOperation = 'destination-out';
+  for (let gi = 0; gi < 68; gi++) {
+    const gx = size * (0.14 + rand() * 0.72);
+    const gy = size * (0.56 + rand() * 0.24);
+    const gGrad = aCtx.createLinearGradient(gx, gy, gx, size);
+    gGrad.addColorStop(0, 'rgba(0,0,0,0)');
+    gGrad.addColorStop(0.28, 'rgba(0,0,0,0.82)');
+    gGrad.addColorStop(1, 'rgba(0,0,0,1)');
+    aCtx.strokeStyle = gGrad;
+    aCtx.lineWidth = 8 + rand() * 20;
+    aCtx.beginPath();
+    aCtx.moveTo(gx, gy);
+    aCtx.lineTo(gx + (rand() - 0.5) * 34, size);
+    aCtx.stroke();
+  }
+  // Soften top root strip (0..45px) so cards blend seamlessly out of the textured scalp cap
+  const rootFade = aCtx.createLinearGradient(0, 0, 0, 56);
+  rootFade.addColorStop(0, 'rgba(0,0,0,0.72)');
+  rootFade.addColorStop(0.55, 'rgba(0,0,0,0.22)');
+  rootFade.addColorStop(1, 'rgba(0,0,0,0)');
+  aCtx.fillStyle = rootFade;
+  aCtx.fillRect(0, 0, size, 56);
+  aCtx.globalCompositeOperation = 'source-over';
 
-  const applyHairTex = (tex: THREE.CanvasTexture, srgb: boolean, repeatX = 1, clamp = false) => {
+  // Full 2048×2048 Sobel tangent-space normal map for razor-sharp individual strand lighting
+  const normalCanvas = heightCanvasToNormalCanvas(bCanvas, 2.6, true);
+
+  const applyHairTex = (tex: THREE.CanvasTexture, srgb: boolean, clamp = false) => {
     tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.wrapS = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
-    tex.wrapT = clamp ? THREE.ClampToEdgeWrapping : THREE.ClampToEdgeWrapping;
-    tex.repeat.set(repeatX, 1);
-    tex.anisotropy = maxAnisotropy;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.repeat.set(1, 1);
+    tex.anisotropy = aniso;
     tex.generateMipmaps = true;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.magFilter = THREE.LinearFilter;
     return tex;
   };
 
-  const map = applyHairTex(new THREE.CanvasTexture(cCanvas), true, 1, false);
-  const normalMap = applyHairTex(new THREE.CanvasTexture(normalCanvas), false, 1, false);
-  const roughnessMap = applyHairTex(new THREE.CanvasTexture(rCanvas), false, 1, false);
-  const alphaMap = applyHairTex(new THREE.CanvasTexture(aCanvas), false, 1, true);
+  const map = applyHairTex(new THREE.CanvasTexture(cCanvas), true, false);
+  const normalMap = applyHairTex(new THREE.CanvasTexture(normalCanvas), false, false);
+  const roughnessMap = applyHairTex(new THREE.CanvasTexture(rCanvas), false, false);
+  const alphaMap = applyHairTex(new THREE.CanvasTexture(aCanvas), false, true);
 
   const result: HairTextureSet = {
     map,
@@ -1080,6 +1445,27 @@ export function createHairStrandTextures(baseHex: string, maxAnisotropy = 8): Ha
     roughnessMap.dispose();
     alphaMap.dispose();
   });
+}
+
+/**
+ * Feathered radial alpha map for cheek blush warmth so smile lift never shows a hard disc edge.
+ */
+export function createSoftRadialBlushTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.38, 'rgba(255,255,255,0.52)');
+  grad.addColorStop(0.72, 'rgba(255,255,255,0.12)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.NoColorSpace;
+  return tex;
 }
 
 /**
@@ -1142,9 +1528,11 @@ export type FabricPattern = 'twill' | 'knit' | 'denim' | 'leather';
 export function createFabricWeaveTextures(
   baseHex: string,
   maxAnisotropy = 8,
-  pattern: FabricPattern = 'twill'
+  pattern: FabricPattern = 'twill',
+  repeatX = 6,
+  repeatY = 6
 ): FabricTextureSet {
-  const cacheKey = `${baseHex}|${pattern}|${maxAnisotropy}`;
+  const cacheKey = `${baseHex}|${pattern}|${repeatX}x${repeatY}|${maxAnisotropy}`;
   const cached = fabricTexCache.get(cacheKey);
   if (cached) return cached;
 
@@ -1171,98 +1559,197 @@ export function createFabricWeaveTextures(
   rCanvas.width = size;
   rCanvas.height = size;
   const rCtx = rCanvas.getContext('2d')!;
-  rCtx.fillStyle = pattern === 'leather' ? '#686868' : '#CFCFCF';
+  rCtx.fillStyle = pattern === 'leather' ? '#A4A4A4' : '#D8D8D8';
   rCtx.fillRect(0, 0, size, size);
 
   if (pattern === 'knit') {
-    // Crisp ribbed knit jersey pattern for cuffs, crew socks, and inner tees
-    for (let x = 0; x < size; x += 6) {
-      const ridge = (x / 6) % 2 === 0;
-      const d = ridge ? 10 : -11;
-      cCtx.fillStyle = `rgb(${clampByte(r + d)},${clampByte(g + d)},${clampByte(b + d)})`;
-      cCtx.fillRect(x, 0, 4, size);
-      const bv = ridge ? 182 : 84;
-      bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-      bCtx.fillRect(x, 0, 4, size);
-      const rv = ridge ? 210 : 242;
-      rCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
-      rCtx.fillRect(x, 0, 4, size);
+    // Interlocking ribbed V-knit jersey loops with organic yarn heather breakup
+    for (let x = 0; x < size; x += 8) {
+      const colIdx = Math.floor(x / 8);
+      const ridge = colIdx % 2 === 0;
+      const baseD = ridge ? 11 : -13;
+      for (let y = 0; y < size; y += 8) {
+        const yarn = (rand() - 0.5) * 7;
+        const d = baseD + yarn;
+        cCtx.fillStyle = `rgb(${clampByte(r + d)},${clampByte(g + d)},${clampByte(b + d)})`;
+        cCtx.fillRect(x, y, 6, 7);
+
+        // Delicate V-chevron loop inside raised knit wales
+        if (ridge) {
+          cCtx.strokeStyle = `rgba(${clampByte(r + 22)},${clampByte(g + 22)},${clampByte(b + 22)},0.38)`;
+          cCtx.lineWidth = 1.2;
+          cCtx.beginPath();
+          cCtx.moveTo(x + 1, y + 1);
+          cCtx.lineTo(x + 3, y + 6);
+          cCtx.lineTo(x + 5, y + 1);
+          cCtx.stroke();
+        } else {
+          cCtx.fillStyle = `rgba(0,0,0,0.08)`;
+          cCtx.fillRect(x + 1, y, 4, 8);
+        }
+
+        const bv = clampByte((ridge ? 186 : 74) + (rand() - 0.5) * 16);
+        bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+        bCtx.fillRect(x, y, 6, 7);
+        const rv = clampByte((ridge ? 212 : 244) + (rand() - 0.5) * 10);
+        rCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
+        rCtx.fillRect(x, y, 6, 7);
+      }
     }
+    // Horizontal cross-stitch tension line for tactile cuff feel
     for (let y = 0; y < size; y += 8) {
-      cCtx.fillStyle = 'rgba(0,0,0,0.035)';
-      cCtx.fillRect(0, y, size, 2);
-      bCtx.fillStyle = 'rgba(90,90,90,0.28)';
-      bCtx.fillRect(0, y, size, 2);
+      bCtx.fillStyle = 'rgba(72,72,72,0.34)';
+      bCtx.fillRect(0, y, size, 1.5);
     }
   } else if (pattern === 'denim') {
-    // Fine diagonal cotton denim weave with subtle cross-slub threads
+    // Authentic 3x1 diagonal right-hand cotton denim twill with ecru weft peeks & slub fade
     for (let y = 0; y < size; y += 3) {
       for (let x = 0; x < size; x += 3) {
-        const diag = ((x + y) / 3) % 3 === 0;
-        const d = (diag ? 14 : -8) + (rand() - 0.5) * 8;
-        cCtx.fillStyle = `rgb(${clampByte(r + d)},${clampByte(g + d)},${clampByte(b + d * 1.15)})`;
-        cCtx.fillRect(x, y, 2, 2);
-        const bv = clampByte((diag ? 172 : 96) + (rand() - 0.5) * 18);
+        const phase = Math.floor((x + y) / 3) % 4;
+        const isWarp = phase !== 0;
+        const slub = (rand() - 0.5) * 10;
+        if (isWarp) {
+          const d = (phase === 2 ? 12 : 3) + slub;
+          cCtx.fillStyle = `rgb(${clampByte(r + d)},${clampByte(g + d)},${clampByte(b + d * 1.15)})`;
+        } else {
+          // Pale cotton weft showing subtly in diagonal valleys
+          cCtx.fillStyle = `rgb(${clampByte(r * 0.84 + 34 + slub)},${clampByte(g * 0.84 + 32 + slub)},${clampByte(b * 0.84 + 36 + slub)})`;
+        }
+        cCtx.fillRect(x, y, 3, 3);
+        const bv = clampByte((isWarp ? (phase === 2 ? 182 : 148) : 78) + (rand() - 0.5) * 18);
         bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-        bCtx.fillRect(x, y, 2, 2);
-        const rv = diag ? 194 : 232;
+        bCtx.fillRect(x, y, 3, 3);
+        const rv = clampByte((isWarp ? 208 : 238) + (rand() - 0.5) * 14);
         rCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
-        rCtx.fillRect(x, y, 2, 2);
+        rCtx.fillRect(x, y, 3, 3);
       }
     }
-    for (let i = 0; i < 420; i++) {
+    // Natural ring-spun warp & weft slub threads
+    for (let i = 0; i < 650; i++) {
       const sy = Math.floor(rand() * size);
       const sx = Math.floor(rand() * size);
-      const len = 10 + rand() * 34;
-      cCtx.fillStyle = `rgba(255,255,255,${0.03 + rand() * 0.04})`;
-      cCtx.fillRect(sx, sy, len, 1);
+      const horiz = rand() > 0.35;
+      const len = 10 + rand() * 38;
+      cCtx.fillStyle = `rgba(255,255,255,${0.035 + rand() * 0.05})`;
+      if (horiz) cCtx.fillRect(sx, sy, len, 1);
+      else cCtx.fillRect(sx, sy, 1, len * 0.7);
     }
   } else if (pattern === 'leather') {
-    // Subtle pebbled sneaker leather micro-grain
-    for (let i = 0; i < 6500; i++) {
+    // Organic pebbled full-grain sneaker/belt leather (irregular micro-pebbles + fine creases, zero polka dots)
+    for (let i = 0; i < 7200; i++) {
       const px = rand() * size;
       const py = rand() * size;
-      const rad = 1.6 + rand() * 2.4;
-      const lift = rand() > 0.45 ? 10 : -12;
+      const rx = 1.4 + rand() * 2.6;
+      const ry = rx * (0.55 + rand() * 0.65);
+      const ang = rand() * Math.PI;
+      const lift = rand() > 0.42 ? 9 : -12;
+
+      cCtx.save();
+      cCtx.translate(px, py);
+      cCtx.rotate(ang);
       cCtx.fillStyle = `rgba(${clampByte(r + lift)},${clampByte(g + lift)},${clampByte(b + lift)},0.22)`;
       cCtx.beginPath();
-      cCtx.arc(px, py, rad, 0, Math.PI * 2);
+      cCtx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
       cCtx.fill();
+      cCtx.restore();
 
-      const bv = clampByte(128 + (lift > 0 ? 48 : -44));
-      bCtx.fillStyle = `rgba(${bv},${bv},${bv},0.48)`;
+      bCtx.save();
+      bCtx.translate(px, py);
+      bCtx.rotate(ang);
+      const bv = clampByte(128 + (lift > 0 ? 44 : -42));
+      bCtx.fillStyle = `rgba(${bv},${bv},${bv},0.46)`;
       bCtx.beginPath();
-      bCtx.arc(px, py, rad, 0, Math.PI * 2);
+      bCtx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
       bCtx.fill();
+      bCtx.restore();
 
-      const rv = clampByte(96 + (rand() - 0.5) * 44);
-      rCtx.fillStyle = `rgba(${rv},${rv},${rv},0.3)`;
-      rCtx.beginPath();
-      rCtx.arc(px, py, rad, 0, Math.PI * 2);
-      rCtx.fill();
+      // Satin-matte leather roughness calibrated to 0.54..0.74 range
+      const rv = clampByte(162 + (rand() - 0.5) * 44);
+      rCtx.fillStyle = `rgba(${rv},${rv},${rv},0.34)`;
+      rCtx.fillRect(px - rx * 0.5, py - ry * 0.5, rx, ry);
+    }
+    // Delicate natural hide micro-creases
+    cCtx.strokeStyle = `rgba(${clampByte(r - 24)},${clampByte(g - 24)},${clampByte(b - 24)},0.16)`;
+    bCtx.strokeStyle = 'rgba(72,72,72,0.34)';
+    cCtx.lineWidth = 0.85;
+    bCtx.lineWidth = 0.9;
+    for (let ci = 0; ci < 95; ci++) {
+      const x0 = rand() * size;
+      const y0 = rand() * size;
+      const len = 18 + rand() * 44;
+      const a = rand() * Math.PI * 2;
+      const x1 = x0 + Math.cos(a) * len;
+      const y1 = y0 + Math.sin(a) * len;
+      const cx = (x0 + x1) * 0.5 + (rand() - 0.5) * 14;
+      const cy = (y0 + y1) * 0.5 + (rand() - 0.5) * 14;
+      cCtx.beginPath();
+      cCtx.moveTo(x0, y0);
+      cCtx.quadraticCurveTo(cx, cy, x1, y1);
+      cCtx.stroke();
+      bCtx.beginPath();
+      bCtx.moveTo(x0, y0);
+      bCtx.quadraticCurveTo(cx, cy, x1, y1);
+      bCtx.stroke();
     }
   } else {
-    for (let y = 0; y < size; y += 4) {
-      for (let x = 0; x < size; x += 4) {
-        const diag = ((x + y) / 4) % 2 === 0;
-        const d = (diag ? 11 : -9) + (rand() - 0.5) * 4;
+    // Brushed 2x2 diagonal French-terry / twill hoodie fleece with organic heather cotton grain
+    for (let y = 0; y < size; y += 3) {
+      for (let x = 0; x < size; x += 3) {
+        const phase = Math.floor((x + y) / 3) % 4;
+        const diag = phase < 2;
+        const d = (diag ? 9 : -8) + (rand() - 0.5) * 8;
         cCtx.fillStyle = `rgb(${clampByte(r + d)},${clampByte(g + d)},${clampByte(b + d)})`;
-        cCtx.fillRect(x, y, 3, 2);
+        cCtx.fillRect(x, y, 3, 3);
 
-        const bv = clampByte((diag ? 162 : 96) + (rand() - 0.5) * 12);
+        const bv = clampByte((diag ? 168 : 92) + (rand() - 0.5) * 20);
         bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-        bCtx.fillRect(x, y, 3, 2);
+        bCtx.fillRect(x, y, 3, 3);
 
-        const rv = diag ? 196 : 228;
+        const rv = clampByte((diag ? 204 : 234) + (rand() - 0.5) * 14);
         rCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
-        rCtx.fillRect(x, y, 3, 2);
+        rCtx.fillRect(x, y, 3, 3);
       }
     }
+    // Soft organic cotton heather micro-fuzz & slub specks
+    for (let i = 0; i < 2600; i++) {
+      const fx = rand() * size;
+      const fy = rand() * size;
+      const light = rand() > 0.5;
+      cCtx.fillStyle = light
+        ? `rgba(${clampByte(r + 26)},${clampByte(g + 26)},${clampByte(b + 26)},0.16)`
+        : `rgba(${clampByte(r - 24)},${clampByte(g - 24)},${clampByte(b - 24)},0.16)`;
+      cCtx.fillRect(fx, fy, rand() > 0.5 ? 2 : 1, 1);
+    }
+  }
+
+  // Soft tileable macro cloth tension ripples so garments read draped instead of flat wallpaper
+  if (pattern !== 'leather') {
+    cCtx.save();
+    bCtx.save();
+    for (let ri = 0; ri < 14; ri++) {
+      const yPos = (ri / 14) * size;
+      const dark = ri % 2 === 0;
+      const rg = cCtx.createLinearGradient(0, yPos - 26, 0, yPos + 26);
+      rg.addColorStop(0, 'rgba(0,0,0,0)');
+      rg.addColorStop(0.5, dark ? 'rgba(0,0,0,0.032)' : 'rgba(255,255,255,0.025)');
+      rg.addColorStop(1, 'rgba(0,0,0,0)');
+      cCtx.fillStyle = rg;
+      cCtx.fillRect(0, yPos - 26, size, 52);
+
+      const bg = bCtx.createLinearGradient(0, yPos - 26, 0, yPos + 26);
+      bg.addColorStop(0, 'rgba(128,128,128,0)');
+      bg.addColorStop(0.5, dark ? 'rgba(92,92,92,0.22)' : 'rgba(164,164,164,0.2)');
+      bg.addColorStop(1, 'rgba(128,128,128,0)');
+      bCtx.fillStyle = bg;
+      bCtx.fillRect(0, yPos - 26, size, 52);
+    }
+    cCtx.restore();
+    bCtx.restore();
   }
 
   const normalCanvas = heightCanvasToNormalCanvas(
     bCanvas,
-    pattern === 'denim' ? 2.1 : pattern === 'knit' ? 2.3 : pattern === 'leather' ? 1.4 : 1.8,
+    pattern === 'denim' ? 1.85 : pattern === 'knit' ? 2.0 : pattern === 'leather' ? 1.4 : 1.65,
     true
   );
 
@@ -1270,7 +1757,7 @@ export function createFabricWeaveTextures(
     tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(6, 6);
+    tex.repeat.set(repeatX, repeatY);
     tex.anisotropy = maxAnisotropy;
     tex.generateMipmaps = true;
     tex.minFilter = THREE.LinearMipmapLinearFilter;

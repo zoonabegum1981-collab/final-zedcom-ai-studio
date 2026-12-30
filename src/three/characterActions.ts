@@ -79,6 +79,10 @@ export interface ActionPoseParams {
   activeExpression?: string;
   /** True for secondary co-star listener (keeps subtle range and avoids exaggerated front-exit) */
   isSecondary?: boolean;
+  /** Real-time or baked normalized vocal loudness (0..1) for audio-locked gesture beats */
+  audioEnergy?: number;
+  /** Rapid vocal amplitude onset spike (0..1) for syllable emphasis punches & nods */
+  vocalOnset?: number;
 }
 
 export interface ActionPoseResult {
@@ -118,6 +122,8 @@ export function applyCharacterActionPose(
     headEmoteZ = 0,
     activeExpression = 'neutral',
     isSecondary = false,
+    audioEnergy = 0,
+    vocalOnset = 0,
   } = p;
 
   const prog = Math.max(0, Math.min(1, sceneProgress));
@@ -396,8 +402,12 @@ export function applyCharacterActionPose(
     dt
   );
 
-  // Non-repeating multi-harmonic speech gesture beats (organic rises, holds, and settles)
-  const phraseEnv = speaking ? 0.45 + 0.55 * Math.max(0, Math.sin(elapsed * 0.72 + phaseSalt)) : 0;
+  // Non-repeating multi-harmonic speech gesture beats locked to live vocal loudness & syllable onsets
+  const voiceAmp = speaking ? Math.max(0.28, Math.min(1.45, audioEnergy > 0.03 ? 0.35 + audioEnergy * 1.15 : 0.72 + lipOpen * 0.45)) : 0;
+  const onsetKick = speaking ? Math.min(1, vocalOnset * 1.15) : 0;
+  const phraseEnv = speaking
+    ? (0.42 + 0.58 * Math.max(0, Math.sin(elapsed * 0.72 + phaseSalt))) * voiceAmp
+    : 0;
   const beatA =
     Math.sin(elapsed * (mood === 'excited' ? 4.2 : mood === 'dramatic' ? 3.3 : 2.65) + phaseSalt) * 0.68 +
     Math.sin(elapsed * 1.47 + 0.9) * 0.32;
@@ -405,37 +415,37 @@ export function applyCharacterActionPose(
     Math.cos(elapsed * (mood === 'excited' ? 3.7 : 2.25) + 0.7 + phaseSalt) * 0.68 +
     Math.sin(elapsed * 1.19 + 1.8) * 0.32;
   const gestureWave = speaking
-    ? beatA * phraseEnv * (mood === 'excited' ? 0.26 : mood === 'thoughtful' ? 0.09 : 0.2) * g
+    ? (beatA * phraseEnv + onsetKick * 0.24) * (mood === 'excited' ? 0.26 : mood === 'thoughtful' ? 0.09 : 0.2) * g
     : Math.sin(elapsed * 1.08 + phaseSalt) * 0.022;
 
   let lArmX = speaking
     ? mood === 'excited'
-      ? -0.44 - Math.abs(beatA) * 0.22 * g
+      ? -0.44 - Math.abs(beatA) * 0.22 * g * voiceAmp - onsetKick * 0.1 * g
       : mood === 'dramatic'
-        ? -0.36 - lipOpen * 0.18 * g
+        ? -0.36 - (lipOpen * 0.18 + onsetKick * 0.14) * g
         : mood === 'warm'
           ? -0.28 - gestureWave * 0.65
           : mood === 'thoughtful'
             ? -0.22 - gestureWave * 0.35
-            : -0.24 - gestureWave * 0.8
+            : -0.24 - gestureWave * 0.8 - onsetKick * 0.06 * g
     : 0.05;
   let rArmX = speaking
     ? mood === 'excited'
-      ? -0.48 - Math.abs(beatB) * 0.24 * g
+      ? -0.48 - Math.abs(beatB) * 0.24 * g * voiceAmp - onsetKick * 0.12 * g
       : mood === 'dramatic'
-        ? -0.46 - lipOpen * 0.26 * g
+        ? -0.46 - (lipOpen * 0.26 + onsetKick * 0.16) * g
         : mood === 'warm'
           ? -0.32 + gestureWave * 0.65
           : mood === 'thoughtful'
-            ? -0.38 + beatB * 0.08 * g
-            : -0.3 + gestureWave * 0.85
+            ? -0.38 + beatB * 0.08 * g * voiceAmp
+            : -0.3 + gestureWave * 0.85 - onsetKick * 0.08 * g
     : -0.03;
-  let lArmZ = speaking && (mood === 'warm' || mood === 'excited') ? 0.14 + Math.abs(beatA) * 0.06 : 0.06;
-  let rArmZ = speaking && (mood === 'warm' || mood === 'excited') ? -0.14 - Math.abs(beatB) * 0.06 : -0.06;
-  let lForeX = speaking ? -0.44 - lipOpen * 0.24 * g - (mood === 'warm' ? 0.12 : 0) : -0.18;
-  let rForeX = speaking ? -0.5 + beatB * (mood === 'dramatic' ? 0.28 : 0.2) * g - (mood === 'thoughtful' ? 0.28 : 0) : -0.18;
-  let lForeY = speaking ? 0.14 + beatB * 0.16 * g : 0;
-  let rForeY = speaking ? -0.14 - beatA * 0.18 * g : 0;
+  let lArmZ = speaking && (mood === 'warm' || mood === 'excited') ? 0.14 + Math.abs(beatA) * 0.06 * voiceAmp : 0.06;
+  let rArmZ = speaking && (mood === 'warm' || mood === 'excited') ? -0.14 - Math.abs(beatB) * 0.06 * voiceAmp : -0.06;
+  let lForeX = speaking ? -0.44 - (lipOpen * 0.24 + onsetKick * 0.14) * g - (mood === 'warm' ? 0.12 : 0) : -0.18;
+  let rForeX = speaking ? -0.5 + beatB * (mood === 'dramatic' ? 0.28 : 0.2) * g * voiceAmp - onsetKick * 0.12 * g - (mood === 'thoughtful' ? 0.28 : 0) : -0.18;
+  let lForeY = speaking ? 0.14 + beatB * 0.16 * g * voiceAmp : 0;
+  let rForeY = speaking ? -0.14 - beatA * 0.18 * g * voiceAmp : 0;
 
   // Expressive emotional upper-body pose modifiers
   if (walkingBlend <= 0.25 && action === 'idle_talk' && !isSecondary) {
@@ -468,13 +478,13 @@ export function applyCharacterActionPose(
     }
   }
 
-  // Expressive wrist/hand articulation
-  let lHandX = speaking ? -0.1 + beatA * 0.2 * g : 0;
-  let rHandX = speaking ? -0.14 + beatB * 0.24 * g : 0;
-  let lHandY = speaking ? 0.12 + beatB * 0.22 * g : 0;
-  let rHandY = speaking ? -0.12 + beatA * 0.26 * g : 0;
-  let lHandZ = speaking ? beatA * 0.16 * g : 0;
-  let rHandZ = speaking ? -beatB * 0.16 * g : 0;
+  // Expressive wrist/hand articulation punctuated on syllable peaks
+  let lHandX = speaking ? -0.1 + (beatA * 0.2 * voiceAmp - onsetKick * 0.16) * g : 0;
+  let rHandX = speaking ? -0.14 + (beatB * 0.24 * voiceAmp - onsetKick * 0.18) * g : 0;
+  let lHandY = speaking ? 0.12 + beatB * 0.22 * g * voiceAmp : 0;
+  let rHandY = speaking ? -0.12 + beatA * 0.26 * g * voiceAmp : 0;
+  let lHandZ = speaking ? beatA * 0.16 * g * voiceAmp : 0;
+  let rHandZ = speaking ? -beatB * 0.16 * g * voiceAmp : 0;
 
   // Subtle listener hands stay relaxed with slight alive shift
   if (isSecondary) {
@@ -487,12 +497,14 @@ export function applyCharacterActionPose(
   }
 
   let headX = speaking
-    ? Math.sin(elapsed * (isSong ? 4.8 : 3.8)) * (isSong ? 0.07 : 0.044) * g - lipOpen * 0.032
+    ? Math.sin(elapsed * (isSong ? 4.8 : 3.8)) * (isSong ? 0.07 : 0.044) * g * Math.min(1.25, voiceAmp) -
+      lipOpen * 0.032 +
+      onsetKick * 0.042 * g
     : Math.sin(elapsed * 1.1) * 0.015;
   let headY = speaking
     ? Math.sin(elapsed * (isSong ? 2.1 : 1.7)) * (isSong ? 0.11 : 0.088) * g
     : Math.sin(elapsed * 0.6) * 0.04;
-  let headZ = moodTiltZ + (speaking ? Math.cos(elapsed * 2.2) * 0.036 * g : Math.sin(elapsed * 0.5) * 0.015);
+  let headZ = moodTiltZ + (speaking ? Math.cos(elapsed * 2.2) * 0.036 * g * Math.min(1.2, voiceAmp) : Math.sin(elapsed * 0.5) * 0.015);
 
   if (walkingBlend > 0.25) {
     // Natural opposite-phase arm swing with subtle chest cross-drive during jogging

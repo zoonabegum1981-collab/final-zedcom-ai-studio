@@ -71,6 +71,16 @@ import {
   scoreTagsForReach,
 } from '../utils/studioLogic';
 import {
+  SCENE_GAP_SEC,
+  tightenScenesToAudio,
+  trimWavSilenceBase64,
+} from '../utils/audioTiming';
+import {
+  MANDATORY_OUTRO,
+  ensureMandatoryOutro,
+  ensureMandatoryOutroScenes,
+} from '../utils/outro';
+import {
   buildVoiceToneStyleHint,
   clampVoicePitch,
   clampVoiceSpeed,
@@ -210,6 +220,53 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   } | null>(null);
   const audioFormantRef = useRef<AudioFormantFeatures>(EMPTY_FORMANTS);
   const prevEnergyRef = useRef(0);
+  const ttsPulseRef = useRef<{ energy: number; onset: number; updatedAtMs: number }>({
+    energy: 0,
+    onset: 0,
+    updatedAtMs: 0,
+  });
+  const utterSceneIdRef = useRef<string | null>(null);
+  const ttsAdvanceTimerRef = useRef<number | null>(null);
+  const advanceSceneHandlerRef = useRef<(finishedSceneId?: string) => void>(() => {});
+  const clearTtsAdvanceTimer = () => {
+    if (ttsAdvanceTimerRef.current !== null) {
+      window.clearTimeout(ttsAdvanceTimerRef.current);
+      ttsAdvanceTimerRef.current = null;
+    }
+  };
+  const cancelSpeechSynthesis = () => {
+    utterSceneIdRef.current = null;
+    clearTtsAdvanceTimer();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  };
+  const attachTtsSyncCallbacks = (utter: SpeechSynthesisUtterance, sceneId?: string) => {
+    const pulse = (energy: number, onset: number) => {
+      ttsPulseRef.current = { energy, onset, updatedAtMs: performance.now() };
+    };
+    utterSceneIdRef.current = sceneId ?? null;
+    clearTtsAdvanceTimer();
+    utter.onstart = () => pulse(0.62, 0.72);
+    utter.onboundary = () => pulse(0.76, 0.92);
+    utter.onend = () => {
+      pulse(0, 0);
+      if (sceneId && utterSceneIdRef.current === sceneId) {
+        utterSceneIdRef.current = null;
+        clearTtsAdvanceTimer();
+        ttsAdvanceTimerRef.current = window.setTimeout(() => {
+          ttsAdvanceTimerRef.current = null;
+          advanceSceneHandlerRef.current(sceneId);
+        }, 40);
+      }
+    };
+    utter.onerror = () => {
+      pulse(0, 0);
+      if (sceneId && utterSceneIdRef.current === sceneId) {
+        utterSceneIdRef.current = null;
+      }
+    };
+  };
   const [expressionOverride, setExpressionOverride] = useState<FaceExpressionPreset>('auto');
   const [selectedToneCharacterId, setSelectedToneCharacterId] = useState<AvatarId>(activeReel.avatar.id);
   const [rigDrawerOpen, setRigDrawerOpen] = useState(false);
@@ -239,6 +296,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   const lastAudioSrcKeyRef = useRef<string>('');
   const liveBedActiveRef = useRef(false);
   const [audioMutedNotice, setAudioMutedNotice] = useState(false);
+  const [exportScenesOverride, setExportScenesOverride] = useState<MovieScene[] | null>(null);
   const externalFileInputRef = useRef<HTMLInputElement | null>(null);
   const [externalAvatarFile, setExternalAvatarFile] = useState<File | null>(null);
   const [externalAvatarInfo, setExternalAvatarInfo] = useState<ExternalAvatarInfo | null>(null);
@@ -298,9 +356,23 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   const language: ContentLanguage = activeReel.language || activeReel.avatar.language || 'hi-IN';
   const langMeta = getLanguageMeta(language);
   const deliveryMode: DeliveryMode = activeReel.deliveryMode || 'talk';
-  const movieScenes = activeReel.movieScenes || [];
+  const rawMovieScenes = activeReel.movieScenes || [];
+  const effectiveScript = useMemo(
+    () => ensureMandatoryOutro(activeReel.script),
+    [activeReel.script]
+  );
+  const movieScenes = useMemo(
+    () =>
+      ensureMandatoryOutroScenes(rawMovieScenes, {
+        characterId: activeReel.avatar.id,
+        voice: activeReel.avatar.voice,
+        stage: activeReel.avatar.stage,
+      }),
+    [rawMovieScenes, activeReel.avatar.id, activeReel.avatar.voice, activeReel.avatar.stage]
+  );
+  const playbackMovieScenes = exportScenesOverride ?? movieScenes;
   const cinematicFx: CinematicFxConfig = activeReel.cinematicFx || DEFAULT_CINEMATIC_FX;
-  const isMovieActive = movieModeEnabled && movieScenes.length > 0;
+  const isMovieActive = movieModeEnabled && playbackMovieScenes.length > 0;
   const audioMix: AudioMixConfig = useMemo(
     () => ({ ...DEFAULT_AUDIO_MIX, ...(activeReel.audioMix || {}) }),
     [activeReel.audioMix]
@@ -309,6 +381,8 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   // Clean up generated object URLs, pitch shifter, and live fallback audio on unmount
   useEffect(() => {
     return () => {
+      clearTtsAdvanceTimer();
+      cancelSpeechSynthesis();
       stopLiveAmbientBed();
       liveBedActiveRef.current = false;
       analyserRef.current?.pitchShifter.dispose();
@@ -392,19 +466,46 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   }, [audioMix.trackId, audioMix.bpmOverride, autoSelectedMoodId]);
 
   const baseDurationSec = useMemo(
-    () => Math.max(activeReel.durationSec || 0, estimateScriptDurationSec(activeReel.script, language) || 12),
-    [activeReel.durationSec, activeReel.script, language]
+    () => Math.max(activeReel.durationSec || 0, estimateScriptDurationSec(effectiveScript, language) || 12),
+    [activeReel.durationSec, effectiveScript, language]
   );
 
   const durationSec = useMemo(
-    () => (isMovieActive ? Math.max(3, getTotalMovieDuration(movieScenes)) : baseDurationSec),
-    [isMovieActive, movieScenes, baseDurationSec]
+    () => (isMovieActive ? Math.max(1, getTotalMovieDuration(playbackMovieScenes)) : baseDurationSec),
+    [isMovieActive, playbackMovieScenes, baseDurationSec]
   );
 
   const activeMovieInfo = useMemo(
-    () => (isMovieActive ? getActiveMovieScene(movieScenes, currentTime) : null),
-    [isMovieActive, movieScenes, currentTime]
+    () => (isMovieActive ? getActiveMovieScene(playbackMovieScenes, currentTime) : null),
+    [isMovieActive, playbackMovieScenes, currentTime]
   );
+
+  // Keep live scene-advance handler current so audio/TTS end jumps straight to the next scene with zero long pause
+  advanceSceneHandlerRef.current = (finishedSceneId?: string) => {
+    if (!isPlaying || exporting || !isMovieActive || !activeMovieInfo) return;
+    if (finishedSceneId && activeMovieInfo.scene.id !== finishedSceneId) return;
+    const nextIdx = activeMovieInfo.index + 1;
+    if (nextIdx >= playbackMovieScenes.length) {
+      setIsPlaying(false);
+      lastSpokenSceneRef.current = null;
+      audioRef.current?.pause();
+      bgMusicRef.current?.pause();
+      if (liveBedActiveRef.current) {
+        stopLiveAmbientBed();
+        liveBedActiveRef.current = false;
+      }
+      cancelSpeechSynthesis();
+      setCurrentTime(0);
+      return;
+    }
+    const nextStartSec = activeMovieInfo.endSec;
+    wallClockAnchorRef.current = {
+      startedAtMs: performance.now(),
+      startTimeSec: nextStartSec,
+    };
+    lastSpokenSceneRef.current = null;
+    setCurrentTime(nextStartSec);
+  };
 
   const effectiveAvatar: AvatarConfig = useMemo(() => {
     const previewCamPatch = rigDrawerOpen && drawerPreviewCamera ? { camera: drawerPreviewCamera } : {};
@@ -456,8 +557,8 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     : activeReel.audioBase64;
 
   const cues = useMemo(
-    () => buildCaptionCues(activeReel.script, baseDurationSec),
-    [activeReel.script, baseDurationSec]
+    () => buildCaptionCues(effectiveScript, baseDurationSec),
+    [effectiveScript, baseDurationSec]
   );
 
   const activeMovieCues = useMemo(
@@ -543,7 +644,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     const sceneTone = resolveCharacterVoiceTone(activeReel.avatar, sc.characterId);
 
     if (sc.audioBase64 && audioRef.current) {
-      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      cancelSpeechSynthesis();
       const targetSrc = `data:audio/wav;base64,${sc.audioBase64}`;
       const el = audioRef.current;
       el.muted = Boolean(audioMix.muted);
@@ -553,12 +654,11 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       el.playbackRate = sceneTone.speed;
       analyserRef.current?.pitchShifter.setPitch(sceneTone.pitch);
       const seekSec = Math.max(0, activeMovieInfo.localTimeSec);
-      if (lastAudioSrcKeyRef.current !== sc.audioBase64) {
+      if (lastAudioSrcKeyRef.current !== sc.audioBase64 || el.getAttribute('src') !== targetSrc) {
         lastAudioSrcKeyRef.current = sc.audioBase64;
         pendingSeekSecRef.current = seekSec;
         if (el.getAttribute('src') !== targetSrc) {
           el.src = targetSrc;
-          el.load();
         }
       } else {
         try {
@@ -570,7 +670,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       el.play().catch(() => {});
     } else if ('speechSynthesis' in window && sc.dialogue.trim() && !audioMix.muted) {
       audioRef.current?.pause();
-      window.speechSynthesis.cancel();
+      cancelSpeechSynthesis();
       try {
         window.speechSynthesis.resume();
       } catch {
@@ -581,9 +681,10 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       const voices = window.speechSynthesis.getVoices();
       const preferred = findPreferredSpeechVoice(voices, language);
       if (preferred) utter.voice = preferred;
-      const baseRate = deliveryMode === 'song' ? 0.96 : langMeta.speechRate;
+      const baseRate = deliveryMode === 'song' ? 1.0 : langMeta.speechRate;
       utter.rate = Math.max(0.5, Math.min(2.0, baseRate * sceneTone.speed));
       utter.pitch = Math.max(0.5, Math.min(2.0, sceneTone.pitch));
+      attachTtsSyncCallbacks(utter, sc.id);
       window.speechSynthesis.speak(utter);
     }
   }, [
@@ -728,7 +829,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     const tone = resolveCharacterVoiceTone(activeReel.avatar, characterId);
     const charName = preset?.name || 'Character';
     const sampleText = langMeta.sampleLine(charName);
-    window.speechSynthesis.cancel();
+    cancelSpeechSynthesis();
     try {
       window.speechSynthesis.resume();
     } catch {
@@ -739,7 +840,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     const voices = window.speechSynthesis.getVoices();
     const preferred = findPreferredSpeechVoice(voices, language);
     if (preferred) utter.voice = preferred;
-    const baseRate = deliveryMode === 'song' ? 0.96 : langMeta.speechRate;
+    const baseRate = deliveryMode === 'song' ? 1.0 : langMeta.speechRate;
     utter.rate = Math.max(0.5, Math.min(2.0, baseRate * tone.speed));
     utter.pitch = Math.max(0.5, Math.min(2.0, tone.pitch));
     window.speechSynthesis.speak(utter);
@@ -857,6 +958,25 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         const feats = extractAudioFormantFeatures(analyser, data, prevEnergyRef.current);
         prevEnergyRef.current = feats.energy;
         audioFormantRef.current = feats;
+      } else if (
+        typeof window !== 'undefined' &&
+        'speechSynthesis' in window &&
+        window.speechSynthesis.speaking
+      ) {
+        const ageSec = Math.max(0, (now - ttsPulseRef.current.updatedAtMs) / 1000);
+        const decay = Math.exp(-ageSec * 5.2);
+        const energy = Math.max(0.14, ttsPulseRef.current.energy * decay + Math.abs(Math.sin(now * 0.014)) * 0.16);
+        const onset = ageSec < 0.14 ? ttsPulseRef.current.onset * (1 - ageSec / 0.14) : 0;
+        audioFormantRef.current = {
+          energy,
+          low: energy * 0.65,
+          f1: energy * 0.72,
+          f2Low: energy * 0.45,
+          f2High: energy * 0.55,
+          sibilance: energy * 0.22,
+          onset,
+          active: true,
+        };
       } else {
         audioFormantRef.current = EMPTY_FORMANTS;
       }
@@ -891,7 +1011,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
             stopLiveAmbientBed();
             liveBedActiveRef.current = false;
           }
-          if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+          cancelSpeechSynthesis();
           setCurrentTime(0);
           return;
         }
@@ -960,7 +1080,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         stopLiveAmbientBed();
         liveBedActiveRef.current = false;
       }
-      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      cancelSpeechSynthesis();
       return;
     }
 
@@ -1013,7 +1133,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     const startMovieInfo = isMovieActive ? getActiveMovieScene(movieScenes, startTime) : null;
     const startAudioBase64 = startMovieInfo ? startMovieInfo.scene.audioBase64 : activeReel.audioBase64;
     const startSeekSec = startMovieInfo ? Math.max(0, startMovieInfo.localTimeSec) : startTime;
-    const startDialogue = startMovieInfo ? startMovieInfo.scene.dialogue : activeReel.script;
+    const startDialogue = startMovieInfo ? startMovieInfo.scene.dialogue : effectiveScript;
 
     const startCharacterId: AvatarId = startMovieInfo
       ? startMovieInfo.scene.characterId
@@ -1052,7 +1172,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
           // Proceed with visual playback if browser blocks audio
         });
     } else if ('speechSynthesis' in window && startDialogue.trim() && !audioMix.muted) {
-      window.speechSynthesis.cancel();
+      cancelSpeechSynthesis();
       try {
         window.speechSynthesis.resume();
       } catch {
@@ -1063,12 +1183,13 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       const voices = window.speechSynthesis.getVoices();
       const preferred = findPreferredSpeechVoice(voices, language);
       if (preferred) utter.voice = preferred;
-      const baseRate = deliveryMode === 'song' ? 0.96 : langMeta.speechRate;
+      const baseRate = deliveryMode === 'song' ? 1.0 : langMeta.speechRate;
       utter.rate = Math.max(0.5, Math.min(2.0, baseRate * startTone.speed));
-      utter.pitch = Math.max(0.5, Math.min(2.0, (deliveryMode === 'song' ? 1.12 : 1.0) * startTone.pitch));
+      utter.pitch = Math.max(0.5, Math.min(2.0, startTone.pitch));
       if (startMovieInfo) {
         lastSpokenSceneRef.current = startMovieInfo.scene.id;
       }
+      attachTtsSyncCallbacks(utter, startMovieInfo?.scene.id);
       window.speechSynthesis.speak(utter);
     }
 
@@ -1102,7 +1223,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       stopLiveAmbientBed();
       liveBedActiveRef.current = false;
     }
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    cancelSpeechSynthesis();
   };
 
   const updateAvatar = (patch: Partial<AvatarConfig>) => {
@@ -1305,10 +1426,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   };
 
   const handleSynthesizeVoiceover = async () => {
-    if (!activeReel.script.trim()) {
-      onNotify('Enter a script before generating a voiceover.', 'error');
-      return;
-    }
+    const scriptWithOutro = ensureMandatoryOutro(activeReel.script);
     setSynthesizing(true);
     try {
       const tone = resolveCharacterVoiceTone(activeReel.avatar, activeReel.avatar.id);
@@ -1316,7 +1434,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          text: activeReel.script,
+          text: scriptWithOutro,
           voice: activeReel.avatar.voice,
           style: buildVoiceToneStyleHint(activeReel.avatar.voiceStyle, tone),
           language,
@@ -1325,7 +1443,17 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Voiceover request failed.');
-      onUpdateReel({ ...activeReel, audioBase64: data.audioBase64 });
+      const trimmed = trimWavSilenceBase64(String(data.audioBase64 || ''));
+      const tightDur =
+        trimmed.durationSec && trimmed.durationSec > 0.3
+          ? Math.max(1, Math.round((trimmed.durationSec / tone.speed + 0.12) * 100) / 100)
+          : activeReel.durationSec;
+      onUpdateReel({
+        ...activeReel,
+        script: scriptWithOutro,
+        audioBase64: trimmed.audioBase64,
+        durationSec: tightDur,
+      });
       const modeLabel = deliveryMode === 'song' ? 'song' : 'voiceover';
       onNotify(`Synchronized ${langMeta.name} ${modeLabel} (${data.voice}) ready.`, 'success');
     } catch (err) {
@@ -1356,16 +1484,17 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Script generation failed.');
+      const scriptWithOutro = ensureMandatoryOutro(data.script);
       onUpdateReel({
         ...activeReel,
         title: data.title,
         hook: data.hook,
-        script: data.script,
+        script: scriptWithOutro,
         description: data.description,
         tags: data.tags,
         language,
         deliveryMode,
-        durationSec: estimateScriptDurationSec(data.script, language),
+        durationSec: estimateScriptDurationSec(scriptWithOutro, language),
         audioBase64: undefined,
       });
       setCurrentTime(0);
@@ -1423,7 +1552,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     const sceneMoods: NonNullable<ExportAudioOptions['sceneMoods']> = [];
     let cursor = 0;
     for (const sc of scenesToUse) {
-      const dur = Math.max(2, sc.durationSec || 4);
+      const dur = Math.max(0.8, sc.durationSec || 3);
       const scTone = resolveCharacterVoiceTone(activeReel.avatar, sc.characterId);
       if (sc.audioBase64) {
         clips.push({
@@ -1477,18 +1606,50 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       }
       setAspectMode(opts.aspectMode);
       setRenderQuality(opts.renderQuality);
-      const useScenes = opts.scenes && opts.scenes.length > 0 ? opts.scenes : movieScenes;
-      const hasScenes = useScenes.length > 0;
-      if (hasScenes) setMovieModeEnabled(true);
+      const rawScenes = opts.scenes && opts.scenes.length > 0 ? opts.scenes : movieScenes;
+      let preparedScenes = ensureMandatoryOutroScenes(rawScenes, {
+        characterId: activeReel.avatar.id,
+        voice: activeReel.avatar.voice,
+        stage: activeReel.avatar.stage,
+      });
+      const hasScenes = preparedScenes.length > 0;
+      if (hasScenes) {
+        const lastIdx = preparedScenes.length - 1;
+        const anyVoiced = preparedScenes.some((s) => Boolean(s.audioBase64));
+        if (anyVoiced && !preparedScenes[lastIdx].audioBase64) {
+          try {
+            const vo = await synthesizeSingleScene(preparedScenes[lastIdx]);
+            preparedScenes = [
+              ...preparedScenes.slice(0, lastIdx),
+              { ...preparedScenes[lastIdx], audioBase64: vo.audioBase64, durationSec: vo.durationSec },
+            ];
+          } catch {
+            // Proceed cleanly offline if outro voice synthesis fails
+          }
+        }
+      }
+      const useScenes = hasScenes
+        ? tightenScenesToAudio(
+            preparedScenes,
+            (sc) => resolveCharacterVoiceTone(activeReel.avatar, sc.characterId).speed,
+            SCENE_GAP_SEC
+          )
+        : [];
+      if (hasScenes) {
+        setMovieModeEnabled(true);
+        setExportScenesOverride(useScenes);
+      }
 
-      // Give React + Three.js one brief frame cycle to apply aspect, scenes, and avatar
+      // Give React + Three.js one brief frame cycle to apply aspect, tightened scenes, and avatar
       await new Promise((r) => setTimeout(r, 220));
 
       const targetDuration = Math.min(
         180,
         Math.max(
-          4,
-          opts.durationSec ?? (hasScenes ? getTotalMovieDuration(useScenes) : baseDurationSec)
+          2,
+          hasScenes
+            ? getTotalMovieDuration(useScenes)
+            : opts.durationSec ?? baseDurationSec
         )
       );
 
@@ -1515,6 +1676,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
           audioOpts
         );
       } finally {
+        setExportScenesOverride(null);
         setExporting(false);
         setExportPct(0);
         setIsPlaying(false);
@@ -1530,9 +1692,42 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     setExporting(true);
     setExportPct(0);
     setIsPlaying(true);
+    let preparedExportScenes = isMovieActive
+      ? ensureMandatoryOutroScenes(movieScenes, {
+          characterId: activeReel.avatar.id,
+          voice: activeReel.avatar.voice,
+          stage: activeReel.avatar.stage,
+        })
+      : [];
+    if (isMovieActive && preparedExportScenes.length > 0) {
+      const lastIdx = preparedExportScenes.length - 1;
+      const anyVoiced = preparedExportScenes.some((s) => Boolean(s.audioBase64));
+      if (anyVoiced && !preparedExportScenes[lastIdx].audioBase64) {
+        try {
+          const vo = await synthesizeSingleScene(preparedExportScenes[lastIdx]);
+          preparedExportScenes = [
+            ...preparedExportScenes.slice(0, lastIdx),
+            { ...preparedExportScenes[lastIdx], audioBase64: vo.audioBase64, durationSec: vo.durationSec },
+          ];
+        } catch {
+          // Proceed cleanly offline if outro voice synthesis fails
+        }
+      }
+    }
+    const tightScenes = isMovieActive
+      ? tightenScenesToAudio(
+          preparedExportScenes,
+          (sc) => resolveCharacterVoiceTone(activeReel.avatar, sc.characterId).speed,
+          SCENE_GAP_SEC
+        )
+      : [];
+    if (isMovieActive) {
+      setExportScenesOverride(tightScenes);
+      await new Promise((r) => setTimeout(r, 60));
+    }
     const targetDuration = isMovieActive
-      ? Math.min(180, Math.max(4, durationSec))
-      : Math.min(18, Math.max(4, durationSec));
+      ? Math.min(180, Math.max(2, getTotalMovieDuration(tightScenes)))
+      : Math.min(18, Math.max(2, durationSec));
     const resLabel = renderQuality === 'uhd_4k' ? '4K UHD' : '1080p HD';
     const dimLabel =
       renderQuality === 'uhd_4k'
@@ -1544,7 +1739,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
           : '1080×1920';
     try {
       const audioOpts = buildAudioExportOptions(
-        isMovieActive ? movieScenes : [],
+        isMovieActive ? tightScenes : [],
         activeReel.audioBase64,
         isMovieActive && autoMovieAudio,
         false
@@ -1569,13 +1764,14 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       }
       onNotify(
         isMovieActive
-          ? `Exported ${resLabel} (${dimLabel}) ${aspectMode === 'cinema' ? '16:9' : '9:16'} 3D movie (${movieScenes.length} scenes, ${targetDuration}s).`
+          ? `Exported ${resLabel} (${dimLabel}) ${aspectMode === 'cinema' ? '16:9' : '9:16'} 3D movie (${tightScenes.length} scenes, ${Math.round(targetDuration * 10) / 10}s).`
           : `Exported ${resLabel} (${dimLabel}) 9:16 3D reel (.webm).`,
         'success'
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Video export failed.', 'error');
     } finally {
+      setExportScenesOverride(null);
       setExporting(false);
       setExportPct(0);
       setIsPlaying(wasPlaying);
@@ -1677,8 +1873,13 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not generate movie scenes.');
-      const scenes: MovieScene[] = Array.isArray(data.scenes) ? data.scenes : [];
-      if (scenes.length === 0) throw new Error('No scenes returned. Try Auto-Split Script.');
+      const rawApiScenes: MovieScene[] = Array.isArray(data.scenes) ? data.scenes : [];
+      if (rawApiScenes.length === 0) throw new Error('No scenes returned. Try Auto-Split Script.');
+      const scenes = ensureMandatoryOutroScenes(rawApiScenes, {
+        characterId: activeReel.avatar.id,
+        voice: activeReel.avatar.voice,
+        stage: activeReel.avatar.stage,
+      });
       onUpdateReel({ ...activeReel, movieScenes: scenes });
       setMovieModeEnabled(true);
       setAspectMode('cinema');
@@ -1708,8 +1909,13 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not generate long movie.');
-      const scenes: MovieScene[] = Array.isArray(data.scenes) ? data.scenes : [];
-      if (scenes.length === 0) throw new Error('No scenes returned. Try a more detailed topic.');
+      const rawLongScenes: MovieScene[] = Array.isArray(data.scenes) ? data.scenes : [];
+      if (rawLongScenes.length === 0) throw new Error('No scenes returned. Try a more detailed topic.');
+      const scenes = ensureMandatoryOutroScenes(rawLongScenes, {
+        characterId: activeReel.avatar.id,
+        voice: activeReel.avatar.voice,
+        stage: activeReel.avatar.stage,
+      });
       const totalDur = Math.max(
         targetDurationSec,
         Number(data.totalDurationSec) || getTotalMovieDuration(scenes)
@@ -1718,7 +1924,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         ...activeReel,
         title: String(data.title || activeReel.title).slice(0, 110),
         hook: String(data.hook || activeReel.hook),
-        script: String(data.script || activeReel.script),
+        script: ensureMandatoryOutro(String(data.script || activeReel.script)),
         description: String(data.description || activeReel.description),
         tags: Array.isArray(data.tags) && data.tags.length > 0 ? data.tags : activeReel.tags,
         durationSec: totalDur,
@@ -1762,14 +1968,19 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not generate 3D cartoon movie.');
-      const scenes: MovieScene[] = Array.isArray(data.scenes) ? data.scenes : [];
-      if (scenes.length === 0) throw new Error('No animated scenes returned. Try adding more detail to your text.');
+      const rawCartoonScenes: MovieScene[] = Array.isArray(data.scenes) ? data.scenes : [];
+      if (rawCartoonScenes.length === 0) throw new Error('No animated scenes returned. Try adding more detail to your text.');
+      const scenes = ensureMandatoryOutroScenes(rawCartoonScenes, {
+        characterId: activeReel.avatar.id,
+        voice: activeReel.avatar.voice,
+        stage: activeReel.avatar.stage,
+      });
       const totalDur = Math.max(20, Number(data.totalDurationSec) || getTotalMovieDuration(scenes));
       onUpdateReel({
         ...activeReel,
         title: String(data.title || activeReel.title).slice(0, 110),
         hook: String(data.hook || activeReel.hook),
-        script: String(data.script || activeReel.script),
+        script: ensureMandatoryOutro(String(data.script || activeReel.script)),
         description: String(data.description || activeReel.description),
         tags: Array.isArray(data.tags) && data.tags.length > 0 ? data.tags : activeReel.tags,
         language,
@@ -1893,7 +2104,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   const handleJumpToScene = (index: number) => {
     let cursor = 0;
     for (let i = 0; i < index && i < movieScenes.length; i++) {
-      cursor += Math.max(2, movieScenes[i].durationSec || 4);
+      cursor += Math.max(0.8, movieScenes[i].durationSec || 3);
     }
     setMovieModeEnabled(true);
     setCurrentTime(cursor);
@@ -1901,14 +2112,17 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     lastSpokenSceneRef.current = null;
   };
 
-  const synthesizeSingleScene = async (scene: MovieScene): Promise<string> => {
+  const synthesizeSingleScene = async (
+    scene: MovieScene
+  ): Promise<{ audioBase64: string; durationSec: number }> => {
     const scTone = resolveCharacterVoiceTone(activeReel.avatar, scene.characterId);
-    const baseStyle =
+    const baseStyle = `${
       scene.mood === 'dramatic'
-        ? 'Dramatic cinematic Indian Hindi narrator with expressive pacing'
+        ? 'Dramatic expressive narrator'
         : scene.mood === 'excited'
-          ? 'Energetic upbeat Hindi storyteller'
-          : activeReel.avatar.voiceStyle;
+          ? 'Energetic upbeat storyteller'
+          : activeReel.avatar.voiceStyle
+    }, normal natural speaking speed, crisp continuous delivery without long pauses`;
     const res = await fetch('/api/ai/voiceover', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1922,7 +2136,12 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Scene voiceover failed.');
-    return String(data.audioBase64 || '');
+    const trimmed = trimWavSilenceBase64(String(data.audioBase64 || ''));
+    const tightDur =
+      trimmed.durationSec && trimmed.durationSec > 0.15
+        ? Math.max(0.8, Math.round((trimmed.durationSec / scTone.speed + SCENE_GAP_SEC) * 100) / 100)
+        : Math.max(0.8, scene.durationSec || 3);
+    return { audioBase64: trimmed.audioBase64, durationSec: tightDur };
   };
 
   const handleGenerateSceneVoice = async (sceneId: string) => {
@@ -1930,9 +2149,12 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     if (!target || !target.dialogue.trim()) return;
     setSynthesizingSceneId(sceneId);
     try {
-      const audioBase64 = await synthesizeSingleScene(target);
-      handleUpdateScene(sceneId, { audioBase64 });
-      onNotify(`Voice ready for ${target.title}.`, 'success');
+      const result = await synthesizeSingleScene(target);
+      handleUpdateScene(sceneId, {
+        audioBase64: result.audioBase64,
+        durationSec: result.durationSec,
+      });
+      onNotify(`Voice ready for ${target.title} (${result.durationSec.toFixed(1)}s).`, 'success');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Scene voice generation failed.', 'error');
     } finally {
@@ -1948,16 +2170,32 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     try {
       for (let i = 0; i < updated.length; i++) {
         if (updated[i].audioBase64) {
+          const scTone = resolveCharacterVoiceTone(activeReel.avatar, updated[i].characterId);
+          const trimmed = trimWavSilenceBase64(updated[i].audioBase64!);
+          if (trimmed.durationSec && trimmed.durationSec > 0.15) {
+            updated[i] = {
+              ...updated[i],
+              audioBase64: trimmed.audioBase64,
+              durationSec: Math.max(
+                0.8,
+                Math.round((trimmed.durationSec / scTone.speed + SCENE_GAP_SEC) * 100) / 100
+              ),
+            };
+          }
           voiced++;
           continue;
         }
         setSynthesizingSceneId(updated[i].id);
-        const audioBase64 = await synthesizeSingleScene(updated[i]);
-        updated[i] = { ...updated[i], audioBase64 };
+        const result = await synthesizeSingleScene(updated[i]);
+        updated[i] = {
+          ...updated[i],
+          audioBase64: result.audioBase64,
+          durationSec: result.durationSec,
+        };
         voiced++;
       }
       onUpdateReel({ ...activeReel, movieScenes: updated });
-      onNotify(`Generated voiceovers for ${voiced} movie scenes.`, 'success');
+      onNotify(`Generated tightly synced voiceovers for ${voiced} movie scenes.`, 'success');
     } catch (err) {
       onUpdateReel({ ...activeReel, movieScenes: updated });
       onNotify(err instanceof Error ? err.message : 'Voice generation paused.', 'error');
@@ -1992,7 +2230,9 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
           }
         }}
         onEnded={() => {
-          if (!isMovieActive) {
+          if (isMovieActive) {
+            advanceSceneHandlerRef.current(activeMovieInfo?.scene.id);
+          } else {
             setIsPlaying(false);
             setCurrentTime(0);
             bgMusicRef.current?.pause();
@@ -2108,6 +2348,20 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                 {movieModeEnabled ? `Movie (${movieScenes.length})` : 'Movie Off'}
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setTab('avatar')}
+              data-testid="quick-photo-to-3d-btn"
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                tab === 'avatar'
+                  ? 'border-[#E5484D] bg-[#E5484D]/18 text-white'
+                  : 'border-[#E5484D]/35 bg-[#E5484D]/10 text-[#FCA5A5] hover:border-[#E5484D] hover:text-white'
+              }`}
+            >
+              <Wand2 className="h-3 w-3" />
+              Photo → 3D
+            </button>
 
             <button
               type="button"
@@ -2406,7 +2660,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
             {isMovieActive && movieScenes.length > 1 && (
               <div className="mt-2 flex items-center gap-1">
                 {movieScenes.map((sc, idx) => {
-                  const widthPct = Math.max(8, (Math.max(2, sc.durationSec || 4) / durationSec) * 100);
+                  const widthPct = Math.max(8, (Math.max(0.8, sc.durationSec || 3) / durationSec) * 100);
                   const active = activeMovieInfo?.index === idx;
                   return (
                     <button
@@ -2907,7 +3161,11 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                   }
                   className="w-full resize-y rounded-lg border border-white/10 bg-[#18202C] px-3.5 py-2.5 text-sm leading-relaxed text-slate-100 focus:border-[#E5484D] focus:outline-none"
                 />
-                <div className="mt-2 flex flex-wrap justify-end">
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] text-amber-200/85">
+                    Compulsory ending on every video:{' '}
+                    <span className="font-semibold text-white">&ldquo;{MANDATORY_OUTRO}&rdquo;</span>
+                  </p>
                   <button
                     type="button"
                     onClick={() => void handleGenerateCartoonMovie(activeReel.script)}

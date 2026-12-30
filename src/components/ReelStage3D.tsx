@@ -63,6 +63,7 @@ import {
   triggerLiveSoundboardSfx,
 } from '../utils/audioLibrary';
 import { computeKaraokeWordTimings } from '../utils/studioLogic';
+import { detectAudioBufferTrimBounds } from '../utils/audioTiming';
 import {
   clampVoicePitch,
   clampVoiceSpeed,
@@ -458,6 +459,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
 
       // Optional Web Audio muxing: bake real AI voiceovers, soundtrack URL, or gentle cinematic ambient score
       let audioCtx: AudioContext | null = null;
+      let audioBaseStart = 0;
       let hasAudioTrack = false;
       let bakedExportTracks: BakedFormantTrack[] = [];
       const activeAudioSources: AudioScheduledSourceNode[] = [];
@@ -504,6 +506,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
           };
 
           const baseStart = audioCtx.currentTime + 0.08;
+          audioBaseStart = baseStart;
           const targetVoiceGain = Math.max(0, Math.min(1.25, audioOptions.voiceVolume ?? 1.0));
           const voiceWindows: Array<{ start: number; end: number }> = [];
           let scheduledAnyVoice = false;
@@ -514,6 +517,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
               if (!clip.audioBase64) continue;
               const buf = await decodeBase64Audio(clip.audioBase64, audioOptions.audioMimeType || 'audio/wav');
               if (!buf) continue;
+              const bounds = detectAudioBufferTrimBounds(buf);
               const clipPitch = clampVoicePitch(clip.voicePitch ?? audioOptions.voicePitch);
               const clipSpeed = clampVoiceSpeed(clip.voiceSpeed ?? audioOptions.voiceSpeed);
               const src = audioCtx.createBufferSource();
@@ -527,10 +531,12 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
               shifter.output.connect(g);
               g.connect(masterGain);
               const startOffset = Math.max(0, clip.startSec);
-              const maxDur = Math.min(buf.duration / clipSpeed, Math.max(0.5, clip.durationSec));
-              src.start(baseStart + startOffset, 0, Math.min(buf.duration, maxDur * clipSpeed));
+              const maxDur = Math.min(bounds.durationSec / clipSpeed, Math.max(0.25, clip.durationSec));
+              src.start(baseStart + startOffset, bounds.startSec, Math.min(bounds.durationSec, maxDur * clipSpeed));
               voiceWindows.push({ start: startOffset, end: startOffset + maxDur });
-              bakedTracks.push(extractFormantTrackFromAudioBuffer(buf, startOffset, maxDur));
+              bakedTracks.push(
+                extractFormantTrackFromAudioBuffer(buf, startOffset, maxDur, 0.03, clipSpeed, bounds.startSec)
+              );
               activeAudioSources.push(src);
               scheduledAnyVoice = true;
             }
@@ -540,6 +546,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
               audioOptions.audioMimeType || 'audio/wav'
             );
             if (buf) {
+              const bounds = detectAudioBufferTrimBounds(buf);
               const clipPitch = clampVoicePitch(audioOptions.voicePitch);
               const clipSpeed = clampVoiceSpeed(audioOptions.voiceSpeed);
               const src = audioCtx.createBufferSource();
@@ -552,10 +559,12 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
               src.connect(shifter.input);
               shifter.output.connect(g);
               g.connect(masterGain);
-              const maxDur = Math.min(buf.duration / clipSpeed, clampedDur);
-              src.start(baseStart, 0, Math.min(buf.duration, maxDur * clipSpeed));
+              const maxDur = Math.min(bounds.durationSec / clipSpeed, clampedDur);
+              src.start(baseStart, bounds.startSec, Math.min(bounds.durationSec, maxDur * clipSpeed));
               voiceWindows.push({ start: 0, end: maxDur });
-              bakedTracks.push(extractFormantTrackFromAudioBuffer(buf, 0, maxDur));
+              bakedTracks.push(
+                extractFormantTrackFromAudioBuffer(buf, 0, maxDur, 0.03, clipSpeed, bounds.startSec)
+              );
               activeAudioSources.push(src);
               scheduledAnyVoice = true;
             }
@@ -770,12 +779,23 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
 
       try {
         for (let i = 0; i < totalFrames; i++) {
-          const exportTime = (i / Math.max(1, totalFrames - 1)) * clampedDur;
+          const plannedTime = (i / Math.max(1, totalFrames - 1)) * clampedDur;
+          // Lock exportTime strictly to the real Web Audio clock when audio is muxed so
+          // voiceover, 15-viseme lip-sync, gestures, SFX, and captions stay 100% synchronized.
+          let exportTime = plannedTime;
+          if (hasAudioTrack && audioCtx) {
+            const liveAudioTime = audioCtx.currentTime - audioBaseStart;
+            if (liveAudioTime < plannedTime - 0.008) {
+              const waitMs = Math.min(250, Math.max(4, (plannedTime - liveAudioTime) * 1000));
+              await new Promise((r) => setTimeout(r, waitMs));
+            }
+            exportTime = Math.max(0, Math.min(clampedDur, audioCtx.currentTime - audioBaseStart));
+          }
           const exportDt = i === 0 ? 1 / Math.max(1, targetFps) : Math.max(0.016, Math.min(0.12, exportTime - prevExportTime));
           prevExportTime = exportTime;
           if (onSeekTime) {
             onSeekTime(exportTime);
-            await new Promise((r) => setTimeout(r, hasAudioTrack ? 12 : 18));
+            await new Promise((r) => setTimeout(r, hasAudioTrack ? 8 : 16));
           }
 
           // Guarantee updated avatar rig, set, backdrop, baked audio formants & deterministic frame at exportTime
@@ -1173,21 +1193,30 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
           }
 
           onProgress?.(Math.round(((i + 1) / totalFrames) * 100));
-          if (hasAudioTrack) {
+          if (hasAudioTrack && audioCtx) {
+            const nextPlanned = ((i + 1) / Math.max(1, totalFrames - 1)) * clampedDur;
+            const liveAudioTime = audioCtx.currentTime - audioBaseStart;
+            const remainingMs = (nextPlanned - liveAudioTime) * 1000;
+            if (remainingMs > 6) {
+              await new Promise((r) => setTimeout(r, Math.min(remainingMs, 160)));
+            } else {
+              await new Promise((r) => setTimeout(r, 4));
+            }
+          } else if (hasAudioTrack) {
             const targetElapsedMs = exportTime * 1000;
             const remainingMs = targetElapsedMs - (performance.now() - wallStartMs);
-            if (remainingMs > 4) {
-              await new Promise((r) => setTimeout(r, Math.min(remainingMs, 180)));
-            } else {
-              await new Promise((r) => setTimeout(r, 8));
-            }
+            await new Promise((r) => setTimeout(r, remainingMs > 4 ? Math.min(remainingMs, 160) : 6));
           } else {
             await new Promise((r) => setTimeout(r, frameDelayMs));
+          }
+          if (hasAudioTrack && audioCtx && audioCtx.currentTime - audioBaseStart >= clampedDur) {
+            break;
           }
         }
 
         if (hasAudioTrack) {
-          const tailMs = clampedDur * 1000 - (performance.now() - wallStartMs);
+          const elapsedAudioSec = audioCtx ? audioCtx.currentTime - audioBaseStart : (performance.now() - wallStartMs) / 1000;
+          const tailMs = (clampedDur - elapsedAudioSec) * 1000;
           if (tailMs > 20) {
             await new Promise((r) => setTimeout(r, Math.min(tailMs, 4000)));
           }
@@ -1313,8 +1342,8 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
     );
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(initialStage.keyColor, initialIsLight ? 1.54 : 1.56);
-    keyLight.position.set(1.6, 2.7, 3.4);
+    const keyLight = new THREE.DirectionalLight(initialStage.keyColor, initialIsLight ? 1.48 : 1.52);
+    keyLight.position.set(1.75, 2.55, 3.25);
     keyLight.castShadow = !isSoftwareGl;
     // 2048px across the tight [-1.6, 1.6] frustum gives ~1.5mm shadow precision at 4x lower GPU cost
     const shadowSize = 2048;
@@ -1327,24 +1356,24 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
     keyLight.shadow.camera.far = 10;
     keyLight.shadow.bias = -0.00016;
     keyLight.shadow.normalBias = 0.009;
-    keyLight.shadow.radius = 1.75;
+    keyLight.shadow.radius = 2.0;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(initialIsLight ? '#EBF3FF' : '#CBD9F4', initialIsLight ? 0.84 : 0.72);
-    fillLight.position.set(-2.2, 1.9, 2.6);
+    const fillLight = new THREE.DirectionalLight(initialIsLight ? '#E6F0FF' : '#C2D4F2', initialIsLight ? 0.72 : 0.64);
+    fillLight.position.set(-2.3, 1.85, 2.5);
     scene.add(fillLight);
 
-    const bounceLight = new THREE.DirectionalLight('#FFE5D1', initialIsLight ? 0.38 : 0.3);
-    bounceLight.position.set(0.1, 0.5, 2.4);
+    const bounceLight = new THREE.DirectionalLight('#FFE4CC', initialIsLight ? 0.34 : 0.28);
+    bounceLight.position.set(0.1, 0.45, 2.5);
     scene.add(bounceLight);
 
-    const rimLight = new THREE.DirectionalLight(initialStage.rimColor, initialIsLight ? 1.42 : 1.88);
-    rimLight.position.set(-1.3, 2.35, -2.9);
+    const rimLight = new THREE.DirectionalLight(initialStage.rimColor, initialIsLight ? 1.28 : 1.72);
+    rimLight.position.set(-1.35, 2.3, -2.85);
     scene.add(rimLight);
 
-    // Overhead crisp hair-crown & shoulder kicker light for sharp studio separation
-    const hairLight = new THREE.DirectionalLight(initialIsLight ? '#FFF4DF' : initialStage.rimColor, initialIsLight ? 1.24 : 1.46);
-    hairLight.position.set(0.95, 2.85, -2.4);
+    // Overhead crisp hair-crown & shoulder kicker light for sharp studio separation without clipping
+    const hairLight = new THREE.DirectionalLight(initialIsLight ? '#FFF2DA' : initialStage.rimColor, initialIsLight ? 1.05 : 1.28);
+    hairLight.position.set(0.95, 2.8, -2.35);
     scene.add(hairLight);
 
     // Cinema-grade RectAreaLight studio softboxes aimed at eyes, lips & sculpted face
@@ -1352,14 +1381,14 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
     let fillSoftbox: THREE.RectAreaLight | null = null;
     if (!isSoftwareGl) {
       RectAreaLightUniformsLib.init();
-      keySoftbox = new THREE.RectAreaLight(initialStage.keyColor, initialIsLight ? 2.25 : 2.55, 1.4, 1.6);
-      keySoftbox.position.set(1.25, 1.75, 2.0);
-      keySoftbox.lookAt(0, 1.18, 0);
+      keySoftbox = new THREE.RectAreaLight(initialStage.keyColor, initialIsLight ? 2.05 : 2.35, 1.5, 1.7);
+      keySoftbox.position.set(1.3, 1.7, 2.05);
+      keySoftbox.lookAt(0, 1.2, 0);
       scene.add(keySoftbox);
 
-      fillSoftbox = new THREE.RectAreaLight('#DCEBFF', initialIsLight ? 1.38 : 1.28, 1.6, 1.3);
-      fillSoftbox.position.set(-1.55, 1.55, 1.85);
-      fillSoftbox.lookAt(0, 1.1, 0);
+      fillSoftbox = new THREE.RectAreaLight('#DCEBFF', initialIsLight ? 1.15 : 1.08, 1.7, 1.35);
+      fillSoftbox.position.set(-1.6, 1.52, 1.9);
+      fillSoftbox.lookAt(0, 1.12, 0);
       scene.add(fillSoftbox);
     }
 
@@ -2187,6 +2216,8 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             headEmoteY: expr.headEmoteY,
             headEmoteZ: expr.headEmoteZ,
             activeExpression: expr.activeExpression,
+            audioEnergy: liveFormants.active ? liveFormants.energy : st.audioEnergy,
+            vocalOnset: liveFormants.onset,
           });
 
           // Live subtle studio footstep foley synced to actual walking/jogging stride zero-crossings
@@ -2211,85 +2242,112 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             ep.rotation.x = THREE.MathUtils.damp(ep.rotation.x, expr.gazeY, 10, dt);
           });
 
-          // Animate curved 3D still-image portrait overlay (live blinks + talking lip-sync)
-          activeRig.updatePortraitAnimation?.(
-            blinkWeight,
-            Math.max(expr.jawOpen, speaking ? lipOpen * 0.92 : 0)
-          );
+          const isPhotoFaceActive = Boolean(st.avatar.portrait?.dataUrl && st.avatar.portrait.mode === 'photo_face');
 
-          // Articulated 15-viseme phonetic + emotional lip shapes (PP press, FF tuck, TH/DD/nn/RR tongue, SS/CH teeth, O/U purse)
+          // Animate curved 3D still-image portrait overlay (full 15-viseme lip-sync, teeth, tongue, blink, smile)
+          activeRig.updatePortraitAnimation?.({
+            blinkAmt: blinkWeight,
+            jawOpenAmt: Math.max(expr.jawOpen, speaking ? lipOpen * 0.92 : 0),
+            visemeRig,
+            smile: expr.smile,
+            frown: expr.frown,
+            eyeSquint: expr.eyeSquint,
+            eyeWiden: expr.eyeWiden,
+            speaking,
+          });
+
+          // Articulated 15-viseme phonetic + emotional lip shapes (seated flush on face — zero protrusion!)
           const mouthRestY = activeRig.mouthRestY ?? -0.095;
           const pressAmt = Math.max(expr.closedPress, speaking ? visemeRig.lipPress : 0);
           const tuckFF = speaking ? visemeRig.lipTuckFF : 0;
           const tongueLift = speaking ? visemeRig.tongueLift : 0;
-          const teethShow = speaking ? visemeRig.teethShow : expr.smile > 0.5 ? 0.5 : 0;
-          const openDrop = Math.max(0, expr.jawOpen * 0.022 - pressAmt * 0.011 - tuckFF * 0.004);
-          const smileLift = (expr.smile - expr.frown * 0.95) * 0.0068;
+          const teethShow = speaking ? visemeRig.teethShow : expr.smile > 0.5 ? 0.45 : 0;
+          const openDrop = Math.max(0, Math.min(0.015, expr.jawOpen * 0.015 - pressAmt * 0.007 - tuckFF * 0.003));
+          const smileLift = (expr.smile - expr.frown * 0.9) * 0.0042;
           const lipWidthTarget = Math.max(
-            0.7,
-            Math.min(1.22, 1.0 + expr.lipWide * 0.16 + expr.smile * 0.1 - expr.lipRound * 0.25 - expr.frown * 0.06)
+            0.86,
+            Math.min(1.12, 1.0 + expr.lipWide * 0.1 + expr.smile * 0.07 - expr.lipRound * 0.12 - expr.frown * 0.04)
           );
-          const smirkTilt = expr.smirk * 0.055 * (speaking ? 1 : 0.85);
-          const puckerZ =
-            Math.max(expr.lipRound * 0.0072, speaking ? visemeRig.puckerZ : 0) -
-            pressAmt * 0.0022 -
-            tuckFF * 0.0038;
+          const smirkTilt = expr.smirk * 0.028 * (speaking ? 1 : 0.8);
+          // visemeRig.puckerZ is normalized 0..1 — scale strictly to subtle millimeters so lips stay anchored on face!
+          const puckerZ = Math.max(
+            -0.001,
+            Math.min(
+              0.0032,
+              Math.max(expr.lipRound * 0.0028, speaking ? visemeRig.puckerZ * 0.0028 : 0) -
+                pressAmt * 0.0008 -
+                tuckFF * 0.0014
+            )
+          );
+          const upperZ = Math.max(-0.0008, Math.min(0.0034, puckerZ + tuckFF * 0.0008));
 
           activeRig.mouthLower.position.y = THREE.MathUtils.damp(
             activeRig.mouthLower.position.y,
-            -openDrop + smileLift * 0.42 + tuckFF * 0.0055 + pressAmt * 0.0045,
+            -openDrop + smileLift * 0.4 + tuckFF * 0.0036 + pressAmt * 0.0028,
             24,
             dt
           );
-          activeRig.mouthLower.position.z = THREE.MathUtils.damp(activeRig.mouthLower.position.z, puckerZ, 20, dt);
+          activeRig.mouthLower.position.z = THREE.MathUtils.damp(activeRig.mouthLower.position.z, puckerZ, 22, dt);
           activeRig.mouthLower.scale.x = THREE.MathUtils.damp(activeRig.mouthLower.scale.x, lipWidthTarget, 20, dt);
           activeRig.mouthLower.rotation.z = THREE.MathUtils.damp(activeRig.mouthLower.rotation.z, smirkTilt * 0.72, 14, dt);
-          activeRig.mouthLower.position.x = mouthRestY * Math.sin(activeRig.mouthLower.rotation.z);
+          activeRig.mouthLower.position.x = Math.max(
+            -0.0016,
+            Math.min(0.0016, mouthRestY * Math.sin(activeRig.mouthLower.rotation.z) * 0.4)
+          );
 
           activeRig.mouthUpper.position.y = THREE.MathUtils.damp(
             activeRig.mouthUpper.position.y,
-            expr.jawOpen * 0.0052 + smileLift - pressAmt * 0.0042 + tuckFF * 0.002,
+            Math.min(0.0032, expr.jawOpen * 0.0032) + smileLift * 0.72 - pressAmt * 0.0024 + tuckFF * 0.0012,
             24,
             dt
           );
-          activeRig.mouthUpper.position.z = THREE.MathUtils.damp(
-            activeRig.mouthUpper.position.z,
-            Math.max(-0.001, puckerZ * 1.15 + tuckFF * 0.0025),
-            20,
-            dt
-          );
+          activeRig.mouthUpper.position.z = THREE.MathUtils.damp(activeRig.mouthUpper.position.z, upperZ, 22, dt);
           activeRig.mouthUpper.scale.x = THREE.MathUtils.damp(activeRig.mouthUpper.scale.x, lipWidthTarget, 20, dt);
           activeRig.mouthUpper.rotation.z = THREE.MathUtils.damp(activeRig.mouthUpper.rotation.z, smirkTilt, 14, dt);
-          activeRig.mouthUpper.position.x = mouthRestY * Math.sin(activeRig.mouthUpper.rotation.z);
+          activeRig.mouthUpper.position.x = Math.max(
+            -0.0016,
+            Math.min(0.0016, mouthRestY * Math.sin(activeRig.mouthUpper.rotation.z) * 0.4)
+          );
 
-          activeRig.mouthCavity.visible = expr.jawOpen > 0.055 || (tuckFF > 0.2 && expr.jawOpen > 0.03);
+          if (activeRig.mouthSeam) {
+            activeRig.mouthSeam.visible = !isPhotoFaceActive && expr.jawOpen < 0.045 && openDrop < 0.0015;
+          }
+
+          // Keep recessed oral cavity, teeth, and tongue strictly inside the lip opening
+          activeRig.mouthCavity.visible = !isPhotoFaceActive && (expr.jawOpen > 0.05 || (tuckFF > 0.2 && expr.jawOpen > 0.03));
+          activeRig.mouthCavity.position.y = THREE.MathUtils.damp(
+            activeRig.mouthCavity.position.y,
+            mouthRestY - openDrop * 0.34 + smileLift * 0.4,
+            22,
+            dt
+          );
           activeRig.mouthCavity.scale.y = THREE.MathUtils.damp(
             activeRig.mouthCavity.scale.y,
-            0.04 + expr.jawOpen * 0.88,
+            0.03 + expr.jawOpen * 0.32,
             22,
             dt
           );
           activeRig.mouthCavity.scale.x = THREE.MathUtils.damp(
             activeRig.mouthCavity.scale.x,
-            1.14 * lipWidthTarget,
+            0.94 * lipWidthTarget,
             18,
             dt
           );
-          activeRig.teethArc.visible = expr.jawOpen > 0.12 || teethShow > 0.24 || expr.smile > 0.54;
+          activeRig.teethArc.visible = !isPhotoFaceActive && (expr.jawOpen > 0.12 || teethShow > 0.28 || expr.smile > 0.56);
           if (activeRig.lowerTeethArc) {
-            activeRig.lowerTeethArc.visible = expr.jawOpen > 0.2 || (teethShow > 0.52 && expr.jawOpen > 0.08);
+            activeRig.lowerTeethArc.visible = !isPhotoFaceActive && (expr.jawOpen > 0.22 || (teethShow > 0.55 && expr.jawOpen > 0.1));
             activeRig.lowerTeethArc.position.y = THREE.MathUtils.damp(
               activeRig.lowerTeethArc.position.y,
-              mouthRestY - 0.015 - openDrop * 0.5 + teethShow * 0.0035,
+              mouthRestY - 0.011 - openDrop * 0.42 + teethShow * 0.0022,
               20,
               dt
             );
           }
           if (activeRig.tongueMesh) {
-            activeRig.tongueMesh.visible = expr.jawOpen > 0.14 || tongueLift > 0.22;
+            activeRig.tongueMesh.visible = !isPhotoFaceActive && (expr.jawOpen > 0.16 || tongueLift > 0.26);
             activeRig.tongueMesh.position.y = THREE.MathUtils.damp(
               activeRig.tongueMesh.position.y,
-              mouthRestY - 0.015 - openDrop * 0.28 + tongueLift * 0.011 + Math.sin(simElapsed * 14) * 0.0015 * expr.jawOpen,
+              mouthRestY - 0.012 - openDrop * 0.22 + tongueLift * 0.007 + Math.sin(simElapsed * 14) * 0.001 * expr.jawOpen,
               22,
               dt
             );
@@ -2297,7 +2355,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
 
           // Glossy animated rolling teardrops during crying expression
           if (activeRig.tearDrops) {
-            const showTears = expr.tearLevel > 0.12;
+            const showTears = !isPhotoFaceActive && expr.tearLevel > 0.12;
             activeRig.tearDrops.forEach((drop, idx) => {
               drop.visible = showTears;
               if (showTears) {
@@ -2453,8 +2511,9 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             brow.rotation.z = THREE.MathUtils.damp(brow.rotation.z, side * (-secExpr.browFurrow * 0.12), 10, dt);
           });
           const secMouthY = secRig.mouthRestY ?? -0.095;
-          secRig.mouthUpper.position.y = THREE.MathUtils.damp(secRig.mouthUpper.position.y, secExpr.smile * 0.004, 10, dt);
-          secRig.mouthUpper.position.x = secMouthY * Math.sin(secRig.mouthUpper.rotation.z);
+          secRig.mouthUpper.position.y = THREE.MathUtils.damp(secRig.mouthUpper.position.y, secExpr.smile * 0.0028, 10, dt);
+          secRig.mouthUpper.position.x = Math.max(-0.0012, Math.min(0.0012, secMouthY * Math.sin(secRig.mouthUpper.rotation.z) * 0.35));
+          if (secRig.mouthSeam) secRig.mouthSeam.visible = true;
           secRig.mouthCavity.visible = false;
           secRig.teethArc.visible = false;
           if (secRig.lowerTeethArc) secRig.lowerTeethArc.visible = false;

@@ -1,6 +1,6 @@
 appId: com.zedcom.videoagent
 productName: ZEDCOM VideoAgent AI
-copyright: Copyright © 2026 ZEDCOM VideoAgent AI
+copyright: Copyright © 2026 ZEDCOM Solutions
 
 directories:
   output: release
@@ -35,9 +35,9 @@ win:
     - target: portable
       arch:
         - x64
-  artifactName: "${productName}-Setup-${version}-${arch}.${ext}"
 
 nsis:
+  artifactName: "${productName}-Setup-${version}-${arch}.${ext}"
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true

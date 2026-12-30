@@ -135,6 +135,8 @@ export function AvatarRigDrawer({
   onSwapCastAcrossScenes,
   onUpdateScene,
   onJumpToScene,
+  onApplyConvertedAvatar,
+  onNotify,
 }: AvatarRigDrawerProps) {
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('outfit');
   const [swapTargetId, setSwapTargetId] = useState<AvatarId>(() =>
@@ -551,7 +553,7 @@ export function AvatarRigDrawer({
               {/* Still Image → 3D Animated Character */}
               <ImageTo3DPanel
                 compact
-                avatar={selectedAvatar}
+                avatar={resolvedSelected}
                 onApplyConvertedAvatar={(patch) => {
                   if (onApplyConvertedAvatar) {
                     onApplyConvertedAvatar(patch);

@@ -191,7 +191,7 @@ test('buildLocalMovieStoryboard splits Hindi Devanagari script into directed sce
   );
   assert.equal(solo.length, 4);
   assert.ok(solo.every((s) => s.characterId === 'nova'));
-  assert.ok(getTotalMovieDuration(solo) >= 12);
+  assert.ok(getTotalMovieDuration(solo) >= 8);
 
   const cast = buildLocalMovieStoryboard(
     script,

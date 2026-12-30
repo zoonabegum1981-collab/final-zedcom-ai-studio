@@ -285,18 +285,23 @@ export function extractFormantTrackFromAudioBuffer(
   buffer: AudioBuffer,
   startSec: number,
   maxDurationSec: number,
-  stepSec = 0.03
+  stepSec = 0.03,
+  playbackSpeed = 1.0,
+  startOffsetSec = 0
 ): BakedFormantTrack {
+  const safeSpeed = Math.max(0.5, Math.min(2.0, Number.isFinite(playbackSpeed) ? playbackSpeed : 1.0));
+  const safeOffset = Math.max(0, Math.min(buffer.duration, startOffsetSec));
   const ch = buffer.getChannelData(0);
   const sr = buffer.sampleRate;
-  const dur = Math.min(buffer.duration, maxDurationSec);
-  const frameCount = Math.max(1, Math.ceil(dur / stepSec));
-  const winSize = Math.max(128, Math.floor(sr * stepSec));
+  const remainingBufDur = Math.max(0, buffer.duration - safeOffset);
+  const outputDur = Math.min(remainingBufDur / safeSpeed, maxDurationSec);
+  const frameCount = Math.max(1, Math.ceil(outputDur / stepSec));
+  const winSize = Math.max(128, Math.floor(sr * stepSec * safeSpeed));
   const frames: AudioFormantFeatures[] = [];
   let prevEnergy = 0;
 
   for (let fi = 0; fi < frameCount; fi++) {
-    const startIdx = Math.floor(fi * stepSec * sr);
+    const startIdx = Math.floor((safeOffset + fi * stepSec * safeSpeed) * sr);
     const endIdx = Math.min(ch.length, startIdx + winSize);
     if (endIdx <= startIdx) {
       frames.push(EMPTY_FORMANTS);
@@ -339,7 +344,7 @@ export function extractFormantTrackFromAudioBuffer(
     });
   }
 
-  return { stepSec, startSec, durationSec: dur, frames };
+  return { stepSec, startSec, durationSec: outputDur, frames };
 }
 
 export function sampleBakedFormantTracks(

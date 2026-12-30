@@ -50,6 +50,12 @@ import {
   loadArtifactsFromStorage,
   saveArtifactsToStorage,
 } from './utils/artifacts';
+import { SCENE_GAP_SEC, trimWavSilenceBase64 } from './utils/audioTiming';
+import {
+  endsWithMandatoryOutro,
+  ensureMandatoryOutro,
+  ensureMandatoryOutroScenes,
+} from './utils/outro';
 import type {
   AgentConfig,
   AgentId,
@@ -173,9 +179,41 @@ function loadInitialState(): PersistedState {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedState>;
       if (Array.isArray(parsed.reels) && parsed.reels.length > 0) {
+        const normalizedReels = parsed.reels.map((r) => {
+          const nextTones = r.avatar?.characterVoiceTones
+            ? Object.fromEntries(
+                Object.entries(r.avatar.characterVoiceTones).map(([id, tone]) => [
+                  id,
+                  tone ? { ...tone, pitch: 1.0 } : tone,
+                ])
+              )
+            : undefined;
+          const hadOutro = endsWithMandatoryOutro(r.script);
+          const nextScript = ensureMandatoryOutro(r.script);
+          const hasScenes = Array.isArray(r.movieScenes) && r.movieScenes.length > 0;
+          const nextScenes = hasScenes
+            ? ensureMandatoryOutroScenes(r.movieScenes!, {
+                characterId: r.avatar?.id,
+                voice: r.avatar?.voice,
+                stage: r.avatar?.stage,
+              })
+            : r.movieScenes;
+          return {
+            ...r,
+            script: nextScript,
+            // Invalidate stale single-reel voiceover only if we had to append the compulsory outro
+            ...(!hasScenes && !hadOutro ? { audioBase64: undefined } : {}),
+            ...(nextScenes ? { movieScenes: nextScenes } : {}),
+            avatar: {
+              ...r.avatar,
+              voicePitch: 1.0,
+              ...(nextTones ? { characterVoiceTones: nextTones } : {}),
+            },
+          };
+        });
         return {
-          reels: parsed.reels,
-          activeReelId: parsed.activeReelId || parsed.reels[0].id,
+          reels: normalizedReels,
+          activeReelId: parsed.activeReelId || normalizedReels[0].id,
           trends: Array.isArray(parsed.trends) ? parsed.trends : SEED_TRENDS,
           comments: Array.isArray(parsed.comments) ? parsed.comments : SEED_COMMENTS,
           agents: Array.isArray(parsed.agents) ? parsed.agents : SEED_AGENTS,
@@ -560,8 +598,9 @@ export default function App() {
       id: newId,
       title: 'नई हिंदी 3D रील',
       hook: 'आज हर टॉप क्रिएटर यही एक बदलाव कर रहा है।',
-      script:
-        'आज हर टॉप क्रिएटर यही एक बदलाव कर रहा है। घंटों एडिटिंग करने के बजाय ऑटोमेटेड 3D होस्ट मिनटों में शानदार हिंदी रील्स बना रहे हैं। अभी चैनल को फॉलो करें और कमेंट में गाइड लिखें।',
+      script: ensureMandatoryOutro(
+        'आज हर टॉप क्रिएटर यही एक बदलाव कर रहा है। घंटों एडिटिंग करने के बजाय ऑटोमेटेड 3D होस्ट मिनटों में शानदार हिंदी रील्स बना रहे हैं। अभी चैनल को फॉलो करें और कमेंट में गाइड लिखें।'
+      ),
       description: 'ZEDCOM VideoAgent AI में बनाई गई हिंदी 3D रील।',
       tags: ['hindishorts', 'hindireels', 'reelsindia', 'ai', 'shorts'],
       niche: 'AI & टेक हिंदी',
@@ -697,6 +736,8 @@ export default function App() {
     } catch {
       notify('Loaded trend angle directly into studio.', 'info');
     }
+
+    script = ensureMandatoryOutro(script);
 
     const newReel: ReelProject = {
       id: `reel-${Date.now()}`,
@@ -1126,7 +1167,7 @@ export default function App() {
 
       const chosenTitle = String(storyData.title || '3D Auto Movie');
       const chosenHook = String(storyData.hook || '');
-      const chosenScript = String(storyData.script || chosenHook);
+      const chosenScript = ensureMandatoryOutro(String(storyData.script || chosenHook));
       const chosenDesc = String(storyData.description || storyPlot.logline);
       const chosenTags =
         Array.isArray(storyData.tags) && storyData.tags.length > 0
@@ -1181,6 +1222,11 @@ export default function App() {
       if (scenes.length === 0) {
         scenes = buildLocalMovieStoryboard(chosenScript, baseAvatar, cfg.language, cfg.multiCast);
       }
+      scenes = ensureMandatoryOutroScenes(scenes, {
+        characterId: baseAvatar.id,
+        voice: baseAvatar.voice,
+        stage: baseAvatar.stage,
+      });
       ensureNotCancelled();
 
       setStage({
@@ -1205,12 +1251,13 @@ export default function App() {
             body: JSON.stringify({
               text: sc.dialogue,
               voice: sc.voice,
-              style:
+              style: `${
                 sc.mood === 'dramatic'
-                  ? 'Dramatic expressive cinematic storyteller'
+                  ? 'Dramatic expressive storyteller'
                   : sc.mood === 'excited'
                     ? 'Energetic engaging narrator'
-                    : baseAvatar.voiceStyle,
+                    : baseAvatar.voiceStyle
+              }, normal natural speaking speed, crisp continuous delivery without long pauses`,
               language: cfg.language,
               deliveryMode: 'talk',
             }),
@@ -1218,7 +1265,16 @@ export default function App() {
           if (voRes.ok) {
             const voData = await voRes.json();
             if (voData?.audioBase64) {
-              voicedScenes[i] = { ...sc, audioBase64: String(voData.audioBase64) };
+              const trimmed = trimWavSilenceBase64(String(voData.audioBase64));
+              const tightDur =
+                trimmed.durationSec && trimmed.durationSec > 0.15
+                  ? Math.max(0.8, Math.round((trimmed.durationSec + SCENE_GAP_SEC) * 100) / 100)
+                  : sc.durationSec;
+              voicedScenes[i] = {
+                ...sc,
+                audioBase64: trimmed.audioBase64,
+                durationSec: tightDur,
+              };
               voicedCount++;
             }
           }
@@ -1227,7 +1283,7 @@ export default function App() {
         }
       }
 
-      const totalMovieDur = Math.min(180, Math.max(6, getTotalMovieDuration(voicedScenes)));
+      const totalMovieDur = Math.min(180, Math.max(3, getTotalMovieDuration(voicedScenes)));
       const newReel: ReelProject = {
         id: newId,
         title: chosenTitle,
@@ -1857,6 +1913,13 @@ export default function App() {
             />
           )}
         </main>
+
+        <footer
+          data-testid="developer-footer"
+          className="mt-auto border-t border-white/8 bg-[#0E1219] px-4 py-3 text-center text-[11px] leading-relaxed text-slate-400"
+        >
+          Software Developed By : ZEDCOM Solutions | Developer : Ajaz Ahmad Hafiz | Office: Karan Nagar Srinagar - 190010 | Contact : 99066 96689 | Email: zeddotcom@gmail.com
+        </footer>
       </div>
 
       {/* Windows EXE Installer Setup Modal */}

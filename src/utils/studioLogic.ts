@@ -24,6 +24,7 @@ import type {
   WalkDirection,
 } from '../types/studio';
 import { pickExpressionForMood } from '../three/facialExpressions';
+import { ensureMandatoryOutroScenes } from './outro';
 
 /**
  * Splits a spoken reel script into timed subtitle cues sized for vertical 9:16 Reels.
@@ -695,7 +696,7 @@ export function buildLocalMovieStoryboard(
   const primaryIdx = Math.max(0, CAST_ORDER.indexOf(primaryAvatar.id));
   const primaryStageIdx = Math.max(0, STAGE_SEQUENCE.indexOf(primaryAvatar.stage));
 
-  return beats.map((dialogue, idx) => {
+  const builtScenes: MovieScene[] = beats.map((dialogue, idx) => {
     const characterId: AvatarId = multiCast
       ? CAST_ORDER[(primaryIdx + idx) % CAST_ORDER.length]
       : primaryAvatar.id;
@@ -722,20 +723,20 @@ export function buildLocalMovieStoryboard(
           : MOOD_SEQUENCE[idx % MOOD_SEQUENCE.length];
     const durationSec =
       language === 'ja-JP'
-        ? Math.max(4, Math.min(20, Math.round(dialogue.replace(/\s+/g, '').length / 5.5)))
+        ? Math.max(2, Math.min(20, Math.round(dialogue.replace(/\s+/g, '').length / 5.5)))
         : Math.max(
-            4,
+            2,
             Math.min(
               20,
               Math.round(
                 dialogue.split(/\s+/).filter(Boolean).length /
                   (language === 'en-US'
-                    ? 2.6
+                    ? 2.7
                     : language === 'es-ES'
-                      ? 2.5
+                      ? 2.6
                       : language === 'fr-FR'
-                        ? 2.45
-                        : 2.35)
+                        ? 2.55
+                        : 2.5)
               )
             )
           );
@@ -802,11 +803,16 @@ export function buildLocalMovieStoryboard(
       durationSec,
     };
   });
+  return ensureMandatoryOutroScenes(builtScenes, {
+    characterId: primaryAvatar.id,
+    voice: primaryAvatar.voice,
+    stage: primaryAvatar.stage,
+  });
 }
 
 export function getTotalMovieDuration(scenes: MovieScene[]): number {
   if (!scenes || scenes.length === 0) return 0;
-  return scenes.reduce((sum, s) => sum + Math.max(2, s.durationSec || 4), 0);
+  return scenes.reduce((sum, s) => sum + Math.max(0.8, s.durationSec || 3), 0);
 }
 
 export function getActiveMovieScene(
@@ -824,7 +830,7 @@ export function getActiveMovieScene(
   let cursor = 0;
   for (let i = 0; i < scenes.length; i++) {
     const scene = scenes[i];
-    const dur = Math.max(2, scene.durationSec || 4);
+    const dur = Math.max(0.8, scene.durationSec || 3);
     const startSec = cursor;
     const endSec = cursor + dur;
     if (timeSec < endSec || i === scenes.length - 1) {

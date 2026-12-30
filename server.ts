@@ -47,6 +47,37 @@ function classifyCommentSentimentServer(text: string): 'positive' | 'question' |
   return 'neutral';
 }
 
+const MANDATORY_OUTRO = 'comment, Follow and Subscribe Kashur giggles';
+const MANDATORY_OUTRO_END_RE =
+  /comment[\s,.:;!।۔\-]+follow[\s,.:;!।۔\-]+and[\s,.:;!।۔\-]+subscribe[\s,.:;!।۔\-]+kashur[\s,.:;!।۔\-]+giggles[\s,.:;!?।۔؟。！？"'”’)]*$/i;
+
+function endsWithMandatoryOutroServer(text?: string | null): boolean {
+  if (!text) return false;
+  return MANDATORY_OUTRO_END_RE.test(text.trim());
+}
+
+function ensureMandatoryOutroServer(text?: string | null): string {
+  const trimmed = (text ?? '').trim();
+  if (!trimmed) return MANDATORY_OUTRO;
+  if (endsWithMandatoryOutroServer(trimmed)) return trimmed;
+  const endsWithPunct = /[.!?।۔؟。！？]$/.test(trimmed);
+  return `${trimmed}${endsWithPunct ? ' ' : '. '}${MANDATORY_OUTRO}`;
+}
+
+function ensureMandatoryOutroScenesServer<
+  T extends { id: string; dialogue: string; durationSec: number; characterId?: string; voice?: string; stage?: string }
+>(scenes: T[]): T[] {
+  if (!Array.isArray(scenes) || scenes.length === 0) return scenes;
+  const last = scenes[scenes.length - 1];
+  if (endsWithMandatoryOutroServer(last.dialogue)) return scenes;
+  const updatedLast: T = {
+    ...last,
+    dialogue: ensureMandatoryOutroServer(last.dialogue),
+    durationSec: Math.max(2, Math.min(24, Math.round(((last.durationSec || 3) + 2.4) * 10) / 10)),
+  };
+  return [...scenes.slice(0, -1), updatedLast];
+}
+
 const PORT = Number(process.env.PORT || 3000);
 
 // Shared Gemini client (v1 default in @google/genai >= 3.0.0) for text, JSON, Search, and Maps grounding.
@@ -1121,7 +1152,7 @@ function languagePromptDirective(lang: ServerLanguage): string {
 function estimateServerSceneDurationSec(
   dialogue: string,
   language: ServerLanguage,
-  minDur = 4,
+  minDur = 2,
   maxDur = 18
 ): number {
   if (language === 'ja-JP') {
@@ -1271,8 +1302,8 @@ app.post('/api/ai/generate-reel', async (req, res) => {
   try {
     const modeInstruction =
       deliveryMode === 'song'
-        ? 'Write catchy, upbeat, rhyming 20-28 second short-form song/jingle lyrics (4-6 rhythmic rhyming couplets with a hook chorus and a fun subscribe CTA referencing the channel name naturally). Keep lines short and musical so TTS sings/chants cleanly with joyful rhythm.'
-        : 'Write high-retention spoken scripts of 60-85 words (approx 24-30 seconds). Start immediately with a bold curiosity hook, zero filler intros like "नमस्ते दोस्तों स्वागत है", and finish with a crisp call-to-action to comment and subscribe referencing the channel name naturally.';
+        ? `Write catchy, upbeat, rhyming 20-28 second short-form song/jingle lyrics (4-6 rhythmic rhyming couplets with a hook chorus). MUST end with the exact final spoken line: "${MANDATORY_OUTRO}". Keep lines short and musical so TTS sings/chants cleanly with joyful rhythm.`
+        : `Write high-retention spoken scripts of 60-85 words (approx 24-30 seconds). Start immediately with a bold curiosity hook, zero filler intros like "नमस्ते दोस्तों स्वागत है", and MUST end with the exact final phrase: "${MANDATORY_OUTRO}".`;
 
     const interaction = await ai.interactions.create({
       model: 'gemini-helium',
@@ -1300,7 +1331,7 @@ app.post('/api/ai/generate-reel', async (req, res) => {
     res.json({
       title: String(data.title || topic).slice(0, 120),
       hook: String(data.hook || '').slice(0, 160),
-      script: String(data.script || '').slice(0, 1400),
+      script: ensureMandatoryOutroServer(String(data.script || '').slice(0, 1340)),
       description: String(data.description || '').slice(0, 400),
       tags: Array.isArray(data.tags)
         ? data.tags.map((t: unknown) => String(t).replace(/^#+/, '').toLowerCase().replace(/\s+/g, '')).slice(0, 12)
@@ -1399,7 +1430,7 @@ app.post('/api/ai/auto-story-plot', async (req, res) => {
       model: 'gemini-helium',
       input: `${blocks.join('\n\n')}\n\nChannel brand: "${channelName}".\nGenre: ${chosenGenre}.\nCast style: ${multiCast ? 'Multi-character dialogue ready (include brief exchanges between two distinct speakers when dramatic)' : 'Single captivating narrator'}.\nTarget spoken length: ~${wordTarget} words (~${targetDurationSec} seconds).`,
       system_instruction:
-        `You are an autonomous film writer and showrunner for viral 3D animated Shorts & mini-movies. ${languagePromptDirective(language)} Create: (1) a catchy curiosity-driven title under 75 chars, (2) a 1-sentence logline, (3) an unforgettable 3-second opening hook, (4) a crisp 4-beat plot outline (setup, conflict, twist, resolution), (5) the complete spoken movie script covering every beat naturally with zero filler intros, ending with a punchy CTA mentioning "${channelName}", (6) a 1-sentence cliffhanger (for the next episode if part of a series, otherwise a natural lingering hook), (7) an upload description, and (8) 6-9 clean lowercase hashtag words without #. Return JSON only.`,
+        `You are an autonomous film writer and showrunner for viral 3D animated Shorts & mini-movies. ${languagePromptDirective(language)} Create: (1) a catchy curiosity-driven title under 75 chars, (2) a 1-sentence logline, (3) an unforgettable 3-second opening hook, (4) a crisp 4-beat plot outline (setup, conflict, twist, resolution), (5) the complete spoken movie script covering every beat naturally with zero filler intros, which MUST end with the exact final spoken phrase: "${MANDATORY_OUTRO}", (6) a 1-sentence cliffhanger (for the next episode if part of a series, otherwise a natural lingering hook), (7) an upload description, and (8) 6-9 clean lowercase hashtag words without #. Return JSON only.`,
       store: false,
       response_format: {
         type: 'text',
@@ -1447,7 +1478,7 @@ app.post('/api/ai/auto-story-plot', async (req, res) => {
         twist: String(acts.twist || '').slice(0, 240),
         resolution: String(acts.resolution || '').slice(0, 240),
       },
-      script: String(data.script || '').slice(0, 4200),
+      script: ensureMandatoryOutroServer(String(data.script || '').slice(0, 4140)),
       description: String(data.description || '').slice(0, 600),
       tags: Array.isArray(data.tags)
         ? data.tags
@@ -1593,7 +1624,7 @@ app.post('/api/ai/generate-movie-storyboard', async (req, res) => {
       model: 'gemini-helium',
       input: `Break this script into interconnected, continuous cinematic 3D cartoon animated movie scenes (4 to 14 scenes depending on script length) covering EVERY line with ZERO abrupt breaks.\nTitle: ${title}\nScript:\n${script}`,
       system_instruction:
-        `You are a 3D cartoon film director specializing in expressive character animation and seamless one-take storytelling. ${languagePromptDirective(language)} ${castRule} Keep each scene's dialogue faithful to the input script. For every scene provide: title, dialogue, stageDirection (describe physical acting & facial emotion matching dialogue), characterId, secondaryCharacterId (DIFFERENT avatar when multiCast is true and shotType is two_shot or over_shoulder, else ""), shotType (solo | two_shot | over_shoulder), propPreset (none | desk_mic | neon_city | holo_screen | bookshelf), action (walk_in | walk_across | walk_out | jog | wave | point_explain | think | celebrate | work_desk | look_around | idle_talk), secondaryAction, walkDirection (left_to_right | right_to_left | to_camera | center), transitionIn (seamless_glide | whip_pan | zoom_through | light_wipe | crossfade), continuityNote (how this scene flows seamlessly from the previous scene), stage (obsidian | editorial | cyclorama | skyline), camera (portrait | waist | dynamic | closeup), cameraMove (static | push_in | pull_out | pan_left | pan_right), mood (confident | excited | thoughtful | warm | dramatic), expression (EXACT facial expression from: neutral | happy | laugh | giggle | sad | cry | fear | shout | frown | angry | surprise | smirk matching the emotion of the line), secondaryExpression (co-star reactive facial expression from the same list), and durationSec (integer 4-16). Mix expressive close-ups on emotional beats (cry, laugh, fear, surprise, angry, shout) with walking, active tasks, and smooth match-cut transitions so the whole film feels alive. Return JSON array only.`,
+        `You are a 3D cartoon film director specializing in expressive character animation and seamless one-take storytelling. ${languagePromptDirective(language)} ${castRule} Keep each scene's dialogue faithful to the input script and make sure the FINAL scene's dialogue ends with the exact compulsory phrase: "${MANDATORY_OUTRO}". For every scene provide: title, dialogue, stageDirection (describe physical acting & facial emotion matching dialogue), characterId, secondaryCharacterId (DIFFERENT avatar when multiCast is true and shotType is two_shot or over_shoulder, else ""), shotType (solo | two_shot | over_shoulder), propPreset (none | desk_mic | neon_city | holo_screen | bookshelf), action (walk_in | walk_across | walk_out | jog | wave | point_explain | think | celebrate | work_desk | look_around | idle_talk), secondaryAction, walkDirection (left_to_right | right_to_left | to_camera | center), transitionIn (seamless_glide | whip_pan | zoom_through | light_wipe | crossfade), continuityNote (how this scene flows seamlessly from the previous scene), stage (obsidian | editorial | cyclorama | skyline), camera (portrait | waist | dynamic | closeup), cameraMove (static | push_in | pull_out | pan_left | pan_right), mood (confident | excited | thoughtful | warm | dramatic), expression (EXACT facial expression from: neutral | happy | laugh | giggle | sad | cry | fear | shout | frown | angry | surprise | smirk matching the emotion of the line), secondaryExpression (co-star reactive facial expression from the same list), and durationSec (integer 4-16). Mix expressive close-ups on emotional beats (cry, laugh, fear, surprise, angry, shout) with walking, active tasks, and smooth match-cut transitions so the whole film feels alive. Return JSON array only.`,
       store: false,
       response_format: {
         type: 'text',
@@ -1670,7 +1701,7 @@ app.post('/api/ai/generate-movie-storyboard', async (req, res) => {
         ? raw.transitionIn
         : 'seamless_glide';
       const dialogue = sanitizeStr(raw?.dialogue, 480);
-      const estDur = estimateServerSceneDurationSec(dialogue, language, 4, 18);
+      const estDur = estimateServerSceneDurationSec(dialogue, language, 2, 18);
       return {
         id: `scene-${Date.now()}-${idx + 1}`,
         title: sanitizeStr(raw?.title, 60) || `Scene ${idx + 1}`,
@@ -1698,11 +1729,11 @@ app.post('/api/ai/generate-movie-storyboard', async (req, res) => {
             ? raw.secondaryExpression
             : 'neutral'
           : undefined,
-        durationSec: Math.max(4, Math.min(18, Number(raw?.durationSec) || estDur)),
+        durationSec: Math.max(2, Math.min(18, Number(raw?.durationSec) || estDur)),
       };
     }).filter((s) => s.dialogue.length > 0);
 
-    res.json({ scenes });
+    res.json({ scenes: ensureMandatoryOutroScenesServer(scenes) });
   } catch (err) {
     const info = formatGeminiError(err);
     res.status(info.status).json({ error: info.message });
@@ -1774,7 +1805,7 @@ app.post('/api/ai/long-movie-director', async (req, res) => {
 Break it into EXACTLY ${sceneCountTarget} richly interconnected scenes whose durationSec values SUM TO AT LEAST ${targetDurationSec} seconds so the full movie runs over 1 minute.
 Channel brand: "${channelName}". Cast mode: ${multiCast ? 'Multi-character dialogue featuring nova, kai, mina, rex walking and interacting together.' : 'Single lead host starring in every scene.'}`,
       system_instruction:
-        `You are an elite long-form 3D cartoon animated movie director. ${languagePromptDirective(language)} Write a captivating story with a beginning, rising action, twist, climax, and heartwarming resolution. EVERY scene must flow continuously into the next with zero abrupt jump cuts: describe characters physically walking in, walking across, jogging, waving, pointing, thinking, working at a desk, looking around, and celebrating. Assign an exact expressive facial emotion per scene (expression and secondaryExpression from: neutral | happy | laugh | giggle | sad | cry | fear | shout | frown | angry | surprise | smirk) so characters vividly laugh, cry, gasp in surprise, show fear, shout, frown, smirk, and smile right on cue! Vary shotType (solo, two_shot, over_shoulder), propPreset (desk_mic, holo_screen, neon_city, bookshelf), stage, cameraMove, and seamless transitionIn (seamless_glide, whip_pan, zoom_through, light_wipe, crossfade). Include a crisp continuityNote explaining how each scene links straight out of the previous scene's motion or glance. Return JSON only.`,
+        `You are an elite long-form 3D cartoon animated movie director. ${languagePromptDirective(language)} Write a captivating story with a beginning, rising action, twist, climax, and heartwarming resolution. The FINAL scene's dialogue MUST end with the exact compulsory spoken phrase: "${MANDATORY_OUTRO}". EVERY scene must flow continuously into the next with zero abrupt jump cuts: describe characters physically walking in, walking across, jogging, waving, pointing, thinking, working at a desk, looking around, and celebrating. Assign an exact expressive facial emotion per scene (expression and secondaryExpression from: neutral | happy | laugh | giggle | sad | cry | fear | shout | frown | angry | surprise | smirk) so characters vividly laugh, cry, gasp in surprise, show fear, shout, frown, smirk, and smile right on cue! Vary shotType (solo, two_shot, over_shoulder), propPreset (desk_mic, holo_screen, neon_city, bookshelf), stage, cameraMove, and seamless transitionIn (seamless_glide, whip_pan, zoom_through, light_wipe, crossfade). Include a crisp continuityNote explaining how each scene links straight out of the previous scene's motion or glance. Return JSON only.`,
       store: false,
       response_format: {
         type: 'text',
@@ -1858,8 +1889,7 @@ Channel brand: "${channelName}". Cast mode: ${multiCast ? 'Multi-character dialo
               : validAvatars.find((a) => a !== charId)
             : undefined;
         const dialogue = sanitizeStr(raw?.dialogue, 480);
-        const minDur = Math.max(6, Math.round(targetDurationSec / Math.max(1, rawScenes.length)));
-        const estDur = estimateServerSceneDurationSec(dialogue, language, minDur, 18);
+        const estDur = estimateServerSceneDurationSec(dialogue, language, 2, 18);
         return {
           id: `long-${Date.now()}-${idx + 1}`,
           title: sanitizeStr(raw?.title, 60) || `Scene ${idx + 1}`,
@@ -1887,13 +1917,19 @@ Channel brand: "${channelName}". Cast mode: ${multiCast ? 'Multi-character dialo
               ? raw.secondaryExpression
               : 'neutral'
             : undefined,
-          durationSec: Math.max(6, Math.min(18, Number(raw?.durationSec) || estDur)),
+          durationSec: Math.max(2, Math.min(18, Number(raw?.durationSec) || estDur)),
         };
       })
       .filter((s: { dialogue: string }) => s.dialogue.length > 0);
 
-    const fullScript = scenes.map((s: { dialogue: string }) => s.dialogue).join(' ');
-    const totalDurationSec = scenes.reduce((sum: number, s: { durationSec: number }) => sum + s.durationSec, 0);
+    const finalizedScenes = ensureMandatoryOutroScenesServer(scenes);
+    const fullScript = ensureMandatoryOutroServer(
+      finalizedScenes.map((s: { dialogue: string }) => s.dialogue).join(' ')
+    );
+    const totalDurationSec = finalizedScenes.reduce(
+      (sum: number, s: { durationSec: number }) => sum + s.durationSec,
+      0
+    );
 
     res.json({
       title: sanitizeStr(data?.title, 110) || topic.slice(0, 75),
@@ -1908,7 +1944,7 @@ Channel brand: "${channelName}". Cast mode: ${multiCast ? 'Multi-character dialo
             .slice(0, 12)
         : ['aimovie', '3dstory', 'shortfilm', 'continuousmovie'],
       totalDurationSec,
-      scenes,
+      scenes: finalizedScenes,
     });
   } catch (err) {
     const info = formatGeminiError(err);
@@ -1984,7 +2020,7 @@ app.post('/api/ai/script-to-cartoon-movie', async (req, res) => {
       input: `Turn the following user text into BOTH a polished, entertaining movie script AND a complete ${sceneCountTarget}-scene (~${targetDurationSec}s) 3D cartoon animated movie storyboard with rich facial expressions for every single scene.\n\nUser Text:\n"${userText}"\n\nChannel: "${channelName}"`,
       system_instruction: `You are an award-winning 3D cartoon animation director (Pixar/Disney-style expressiveness). ${languagePromptDirective(language)} ${castDirective}
 Step 1: Craft a cohesive, vivid movie script faithfully expanding or adapting the user's text with a strong hook, emotional conflict, funny or dramatic twist, and satisfying payoff.
-Step 2: Break EVERY line of that script into EXACTLY ${sceneCountTarget} animated 3D cartoon scenes.
+Step 2: Break EVERY line of that script into EXACTLY ${sceneCountTarget} animated 3D cartoon scenes. The FINAL scene's dialogue MUST end with the exact compulsory spoken phrase: "${MANDATORY_OUTRO}".
 CRITICAL EXPRESSION RULE: Choose a rich, unmistakably expressive facial emotion for EVERY scene from: neutral | happy | laugh | giggle | sad | cry | fear | shout | frown | angry | surprise | smirk. Use varied expressions across the story arc so characters visibly laugh, giggle, cry, gasp in surprise, shiver in fear, shout, frown, smirk, or beam happily! Use closeup shots for big emotional beats (cry, laugh, fear, surprise, angry, shout) and give co-stars a reactive secondaryExpression whenever shotType is two_shot or over_shoulder. Return JSON only.`,
       store: false,
       response_format: {
@@ -2059,7 +2095,7 @@ CRITICAL EXPRESSION RULE: Choose a rich, unmistakably expressive facial emotion 
               : validAvatars.find((a) => a !== charId)
             : undefined;
         const dialogue = sanitizeStr(raw?.dialogue, 480);
-        const estDur = estimateServerSceneDurationSec(dialogue, language, 4, 16);
+        const estDur = estimateServerSceneDurationSec(dialogue, language, 2, 16);
         const expression = validExpressions.includes(raw?.expression) ? raw.expression : 'happy';
         const secondaryExpression = secondaryCharacterId
           ? validExpressions.includes(raw?.secondaryExpression)
@@ -2089,17 +2125,23 @@ CRITICAL EXPRESSION RULE: Choose a rich, unmistakably expressive facial emotion 
           mood: validMoods.includes(raw?.mood) ? raw.mood : 'warm',
           expression,
           secondaryExpression,
-          durationSec: Math.max(4, Math.min(16, Number(raw?.durationSec) || estDur)),
+          durationSec: Math.max(2, Math.min(16, Number(raw?.durationSec) || estDur)),
         };
       })
       .filter((s: { dialogue: string }) => s.dialogue.length > 0);
 
-    const script = scenes.map((s: { dialogue: string }) => s.dialogue).join(' ');
-    const totalDurationSec = scenes.reduce((sum: number, s: { durationSec: number }) => sum + s.durationSec, 0);
+    const finalizedScenes = ensureMandatoryOutroScenesServer(scenes);
+    const script = ensureMandatoryOutroServer(
+      finalizedScenes.map((s: { dialogue: string }) => s.dialogue).join(' ')
+    );
+    const totalDurationSec = finalizedScenes.reduce(
+      (sum: number, s: { durationSec: number }) => sum + s.durationSec,
+      0
+    );
 
     res.json({
       title: sanitizeStr(data?.title, 110) || userText.slice(0, 72),
-      hook: sanitizeStr(data?.hook, 180) || scenes[0]?.dialogue?.slice(0, 140) || '',
+      hook: sanitizeStr(data?.hook, 180) || finalizedScenes[0]?.dialogue?.slice(0, 140) || '',
       logline: sanitizeStr(data?.logline, 260),
       script,
       description: sanitizeStr(data?.description, 520) || sanitizeStr(data?.logline, 260),
@@ -2110,7 +2152,7 @@ CRITICAL EXPRESSION RULE: Choose a rich, unmistakably expressive facial emotion 
             .slice(0, 12)
         : ['3dcartoon', 'animatedmovie', 'aimovie', 'shorts'],
       totalDurationSec,
-      scenes,
+      scenes: finalizedScenes,
     });
   } catch (err) {
     const info = formatGeminiError(err);
@@ -2296,54 +2338,54 @@ app.post('/api/ai/voiceover', async (req, res) => {
   const deliveryMode = req.body?.deliveryMode === 'song' ? 'song' : 'talk';
   const ttsStyleByLang: Record<ServerLanguage, { talk: string; song: string; ttsLang: string }> = {
     'ur-IN': {
-      talk: 'Warm, expressive, natural Indian Urdu YouTube Shorts host with clear Nastaliq pronunciation and smooth cadence',
+      talk: 'Warm, natural Indian Urdu host with clear Nastaliq pronunciation, normal speaking speed, crisp continuous flow with no long pauses',
       song: 'Expressive melodic Urdu singing style, soulful catchy short-form jingle cadence with clear pronunciation',
       ttsLang: 'ur-IN',
     },
     'ks-IN': {
-      talk: 'Warm, authentic, natural Kashmiri (Koshur) storyteller with clear Kashmiri pronunciation and expressive pacing',
+      talk: 'Warm, authentic, natural Kashmiri (Koshur) storyteller with clear Kashmiri pronunciation, normal speaking speed, no long pauses',
       song: 'Expressive melodic Kashmiri folk-inspired singing style, joyful catchy short-form jingle cadence',
       ttsLang: 'ur-IN',
     },
     'pa-IN': {
-      talk: 'Energetic, warm, natural Punjabi YouTube Shorts host with clear Gurmukhi pronunciation and lively pacing',
+      talk: 'Natural Punjabi host with clear Gurmukhi pronunciation, normal speaking speed, crisp continuous flow with no long pauses',
       song: 'Upbeat melodic Punjabi singing style, joyful rhythmic catchy short-form jingle cadence',
       ttsLang: 'pa-IN',
     },
     'hi-IN': {
-      talk: 'Warm, crisp, natural Indian Hindi YouTube Shorts anchor with clear Devanagari pronunciation and confident pacing',
+      talk: 'Warm, crisp, natural Indian Hindi anchor with clear Devanagari pronunciation, normal speaking speed, continuous flow with no long pauses',
       song: 'Expressive upbeat melodic Hindi singing style, joyful catchy rhythmic reel jingle cadence with clear Devanagari pronunciation',
       ttsLang: 'hi-IN',
     },
     hinglish: {
-      talk: 'Warm, crisp, energetic Indian Hinglish YouTube Shorts host with natural pacing',
+      talk: 'Warm, crisp, natural Indian Hinglish host with normal speaking speed, continuous flow with no long pauses',
       song: 'Expressive upbeat melodic Hinglish singing style, catchy rhythmic reel jingle cadence',
       ttsLang: 'hi-IN',
     },
     'en-US': {
-      talk: 'Crisp, natural energetic YouTube Shorts host',
+      talk: 'Crisp, natural host with normal speaking speed and continuous flow with no long pauses',
       song: 'Upbeat melodic rhythmic singing, joyful catchy short-form jingle cadence',
       ttsLang: 'en-US',
     },
     'es-ES': {
-      talk: 'Expressive, natural, energetic Spanish YouTube Shorts host with clear pronunciation',
+      talk: 'Natural Spanish host with clear pronunciation, normal speaking speed, continuous flow with no long pauses',
       song: 'Upbeat melodic Spanish singing style, joyful catchy short-form jingle cadence',
       ttsLang: 'es-ES',
     },
     'fr-FR': {
-      talk: 'Warm, crisp, expressive French YouTube Shorts narrator with natural pacing and clear pronunciation',
+      talk: 'Warm, crisp, natural French narrator with clear pronunciation, normal speaking speed, no long pauses',
       song: 'Upbeat melodic French singing style, joyful catchy short-form jingle cadence',
       ttsLang: 'fr-FR',
     },
     'ja-JP': {
-      talk: 'Clear, lively, natural Japanese YouTube Shorts host with crisp pronunciation and engaging pacing',
+      talk: 'Clear, natural Japanese host with crisp pronunciation, normal speaking speed, continuous flow with no long pauses',
       song: 'Upbeat melodic Japanese singing style, bright catchy short-form jingle cadence',
       ttsLang: 'ja-JP',
     },
   };
   const langTtsMeta = ttsStyleByLang[language];
   const defaultStyle = deliveryMode === 'song' ? langTtsMeta.song : langTtsMeta.talk;
-  const style = sanitizeStr(req.body?.style, 140) || defaultStyle;
+  const style = sanitizeStr(req.body?.style, 180) || defaultStyle;
   const ttsLang = langTtsMeta.ttsLang;
 
   if (!text) {

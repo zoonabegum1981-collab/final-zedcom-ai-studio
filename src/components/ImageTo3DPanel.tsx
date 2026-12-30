@@ -154,7 +154,7 @@ export function ImageTo3DPanel({
             </h4>
           </div>
           <p className="mt-1 text-[11px] leading-snug text-slate-400">
-            Select or drop any portrait, selfie, or cartoon image to build a lip-synced, blinking, full-body 3D animated character.
+            Select or drop any portrait, selfie, or cartoon image to build a full-body 3D character with audio-locked 15-viseme lip sync, blinking, teeth/tongue articulation, and voice-reactive gestures.
           </p>
         </div>
 
