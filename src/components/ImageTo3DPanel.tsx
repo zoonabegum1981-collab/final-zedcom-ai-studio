@@ -1,26 +1,48 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import { ImagePlus, Loader2, RotateCcw, Sparkles, Trash2, UserCheck, Wand2 } from 'lucide-react';
 import {
-  createDefaultPortraitConfig,
-  extractLocalCharacterDna,
-  resizeImageFileToDataUrl,
+  Film,
+  ImagePlus,
+  Loader2,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  UserCheck,
+  Wand2,
+} from 'lucide-react';
+import {
+  convertImageFileToCharacterDna,
   type ImageCharacterDna,
+  type SavedCustomAvatar,
 } from '../utils/imageToCharacter';
 import type { AvatarConfig, AvatarPortraitConfig } from '../types/studio';
 
 export interface ImageTo3DPanelProps {
   avatar: AvatarConfig;
   compact?: boolean;
-  onApplyConvertedAvatar: (patch: Partial<AvatarConfig>, dnaLabel: string, source: 'ai_vision' | 'local_palette') => void;
+  sceneCount?: number;
+  savedAvatars?: SavedCustomAvatar[];
+  onApplyConvertedAvatar: (
+    patch: Partial<AvatarConfig>,
+    dnaLabel: string,
+    source: 'ai_vision' | 'local_palette'
+  ) => void;
   onUpdatePortrait: (portrait: AvatarPortraitConfig | undefined) => void;
+  onUseInAllScenes?: () => void;
+  onSelectSavedAvatar?: (item: SavedCustomAvatar) => void;
+  onDeleteSavedAvatar?: (id: string) => void;
   onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
 export function ImageTo3DPanel({
   avatar,
   compact = false,
+  sceneCount = 0,
+  savedAvatars = [],
   onApplyConvertedAvatar,
   onUpdatePortrait,
+  onUseInAllScenes,
+  onSelectSavedAvatar,
+  onDeleteSavedAvatar,
   onNotify,
 }: ImageTo3DPanelProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -31,83 +53,23 @@ export function ImageTo3DPanel({
   const portrait = avatar.portrait;
 
   const processImageFile = async (file: File) => {
-    if (!file.type.startsWith('image/')) {
-      onNotify?.('Please choose a PNG, JPG, or WebP still image.', 'error');
-      return;
-    }
-    if (file.size > 15 * 1024 * 1024) {
-      onNotify?.('Image must be under 15 MB.', 'error');
-      return;
-    }
-
     setConverting(true);
     try {
-      const resized = await resizeImageFileToDataUrl(file, 640);
-      let dna: ImageCharacterDna | null = null;
-
-      try {
-        const res = await fetch('/api/ai/image-to-character', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            imageBase64: resized.base64,
-            mimeType: resized.mimeType,
-          }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data?.skinTone && data?.primaryColor) {
-            dna = data as ImageCharacterDna;
-          }
-        }
-      } catch {
-        // Offline / API unavailable — gracefully fall through to instant local pixel DNA extraction
-      }
-
-      if (!dna) {
-        dna = await extractLocalCharacterDna(resized.dataUrl, file.name);
-      }
-
-      setLastDna(dna);
-      const nextPortrait: AvatarPortraitConfig = {
-        ...createDefaultPortraitConfig(resized.dataUrl, dna.characterLabel),
-        mode: portrait?.mode || 'photo_face',
-        zoom: dna.framing?.zoom ?? 1.08,
-        offsetX: dna.framing?.offsetX ?? 0,
-        offsetY: dna.framing?.offsetY ?? 0.04,
-      };
-
-      onApplyConvertedAvatar(
-        {
-          id: dna.baseAvatarId,
-          skinTone: dna.skinTone,
-          hairColor: dna.hairColor,
-          eyeColor: dna.eyeColor,
-          primaryColor: dna.primaryColor,
-          accentColor: dna.accentColor,
-          facialHair: dna.facialHair,
-          realismMode: dna.realismMode,
-          skinFinish: dna.skinFinish,
-          skinWarmth: dna.skinWarmth,
-          skinDetail: dna.skinDetail,
-          hairGloss: dna.hairGloss,
-          eyeSparkle: dna.eyeSparkle,
-          gestureIntensity: dna.gestureIntensity,
-          voice: dna.recommendedVoice,
-          portrait: nextPortrait,
-        },
-        dna.characterLabel,
-        dna.source
+      const { dna, patch } = await convertImageFileToCharacterDna(
+        file,
+        portrait?.mode || 'photo_face'
       );
-
+      setLastDna(dna);
+      onApplyConvertedAvatar(patch, dna.characterLabel, dna.source);
       onNotify?.(
         dna.source === 'ai_vision'
-          ? `Converted "${dna.characterLabel}" into a 3D animated character with AI Vision.`
-          : `Converted "${dna.characterLabel}" into a 3D animated character from photo colors.`,
+          ? `Converted "${dna.characterLabel}" into a 3D avatar with AI Vision — ready for video.`
+          : `Converted "${dna.characterLabel}" into a 3D avatar from image colors — ready for video.`,
         'success'
       );
-    } catch (err: any) {
-      onNotify?.(err?.message || 'Could not convert image into a 3D character.', 'error');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not convert image into a 3D avatar.';
+      onNotify?.(msg, 'error');
     } finally {
       setConverting(false);
     }
@@ -142,7 +104,7 @@ export function ImageTo3DPanel({
       className={`rounded-xl border transition-colors ${
         dragOver
           ? 'border-[#E5484D] bg-[#E5484D]/10'
-          : 'border-[#E5484D]/25 bg-[#121722]'
+          : 'border-[#E5484D]/30 bg-[#121722]'
       } ${compact ? 'p-3' : 'p-4'}`}
     >
       <div className="flex flex-wrap items-start justify-between gap-2.5">
@@ -150,11 +112,13 @@ export function ImageTo3DPanel({
           <div className="flex items-center gap-1.5">
             <Wand2 className="h-3.5 w-3.5 shrink-0 text-[#E5484D]" />
             <h4 className="text-xs font-semibold text-white">
-              Still Image → 3D Animated Character
+              One-Click Image → 3D Avatar
             </h4>
           </div>
           <p className="mt-1 text-[11px] leading-snug text-slate-400">
-            Select or drop any portrait, selfie, or cartoon image to build a full-body 3D character with audio-locked 15-viseme lip sync, blinking, teeth/tongue articulation, and voice-reactive gestures.
+            Import or drop any portrait, selfie, or cartoon image to instantly convert it into a
+            full-body 3D avatar with 15-viseme lip sync, expressions, gestures, actions, and 4K
+            video export.
           </p>
         </div>
 
@@ -178,7 +142,7 @@ export function ImageTo3DPanel({
           ) : (
             <ImagePlus className="h-3.5 w-3.5" />
           )}
-          {converting ? 'Converting…' : portrait ? 'Change Image' : 'Select Image'}
+          {converting ? 'Converting…' : portrait ? 'Replace Image' : 'Import & Convert'}
         </button>
       </div>
 
@@ -197,7 +161,7 @@ export function ImageTo3DPanel({
                   {portrait.label || 'Custom Photo Character'}
                 </span>
               </div>
-              <div className="mt-1 flex items-center gap-1.5">
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 {(
                   [
                     { label: 'Skin', hex: avatar.skinTone },
@@ -235,6 +199,20 @@ export function ImageTo3DPanel({
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
+            <span>Lip sync · Expressions · Gestures · Walk/Actions · 4K export</span>
+            {onUseInAllScenes && sceneCount > 0 && (
+              <button
+                type="button"
+                onClick={onUseInAllScenes}
+                className="inline-flex items-center gap-1 rounded-md border border-[#E5484D]/40 bg-[#E5484D]/12 px-2 py-1 font-semibold text-[#FCA5A5] transition-colors hover:bg-[#E5484D]/20"
+              >
+                <Film className="h-3 w-3" />
+                Use in all {sceneCount} scenes
+              </button>
+            )}
           </div>
 
           {/* Mode Toggle: Photo Projected 3D Face vs Pure Sculpted 3D Clone */}
@@ -346,6 +324,66 @@ export function ImageTo3DPanel({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {savedAvatars.length > 0 && onSelectSavedAvatar && (
+        <div className="mt-3 border-t border-white/8 pt-3">
+          <div className="mb-2 flex items-center justify-between text-[10px]">
+            <span className="font-medium text-slate-300">My Converted 3D Avatars</span>
+            <span className="font-mono text-slate-500">{savedAvatars.length} saved</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {savedAvatars.map((item) => {
+              const thumb = item.patch.portrait?.dataUrl;
+              const isActive = Boolean(
+                thumb && portrait?.dataUrl && portrait.dataUrl === thumb
+              );
+              return (
+                <div
+                  key={item.id}
+                  className={`group flex items-center gap-1.5 rounded-lg border pr-1 transition-colors ${
+                    isActive
+                      ? 'border-[#E5484D] bg-[#E5484D]/12'
+                      : 'border-white/10 bg-[#0B1018] hover:border-white/25'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectSavedAvatar(item)}
+                    className="flex items-center gap-2 py-1 pl-1 pr-1.5 text-left"
+                    title={`Use "${item.label}" in video`}
+                  >
+                    {thumb ? (
+                      <img
+                        src={thumb}
+                        alt={item.label}
+                        className="h-7 w-7 shrink-0 rounded-md object-cover"
+                      />
+                    ) : (
+                      <span
+                        className="h-7 w-7 shrink-0 rounded-md"
+                        style={{ backgroundColor: item.patch.primaryColor || '#2563EB' }}
+                      />
+                    )}
+                    <span className="max-w-[96px] truncate text-[11px] font-medium text-slate-200">
+                      {item.label}
+                    </span>
+                  </button>
+                  {onDeleteSavedAvatar && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteSavedAvatar(item.id)}
+                      aria-label={`Remove ${item.label}`}
+                      className="rounded p-1 text-slate-500 opacity-70 transition-opacity hover:text-[#FCA5A5] group-hover:opacity-100"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

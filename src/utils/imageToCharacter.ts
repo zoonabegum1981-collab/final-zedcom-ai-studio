@@ -1,4 +1,5 @@
 import type {
+  AvatarConfig,
   AvatarId,
   AvatarPortraitConfig,
   CharacterRealismMode,
@@ -29,6 +30,118 @@ export interface ImageCharacterDna {
     offsetX: number;
     offsetY: number;
   };
+}
+
+export interface SavedCustomAvatar {
+  id: string;
+  label: string;
+  baseAvatarId: AvatarId;
+  source: 'ai_vision' | 'local_palette';
+  createdAt: string;
+  patch: Partial<AvatarConfig>;
+}
+
+const CUSTOM_AVATARS_STORAGE_KEY = 'zedcom_custom_avatars_v1';
+const MAX_SAVED_CUSTOM_AVATARS = 8;
+
+export function loadSavedCustomAvatars(): SavedCustomAvatar[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_AVATARS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SavedCustomAvatar =>
+        Boolean(
+          item &&
+            typeof item.id === 'string' &&
+            typeof item.label === 'string' &&
+            typeof item.baseAvatarId === 'string' &&
+            item.patch &&
+            typeof item.patch === 'object'
+        )
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomAvatars(items: SavedCustomAvatar[]): void {
+  try {
+    localStorage.setItem(
+      CUSTOM_AVATARS_STORAGE_KEY,
+      JSON.stringify(items.slice(0, MAX_SAVED_CUSTOM_AVATARS))
+    );
+  } catch {
+    // Storage quota full — silently keep in-memory state
+  }
+}
+
+export async function convertImageFileToCharacterDna(
+  file: File,
+  preferredMode: AvatarPortraitConfig['mode'] = 'photo_face'
+): Promise<{ dna: ImageCharacterDna; portrait: AvatarPortraitConfig; patch: Partial<AvatarConfig> }> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose a PNG, JPG, or WebP still image.');
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('Image must be under 15 MB.');
+  }
+
+  const resized = await resizeImageFileToDataUrl(file, 512);
+  let dna: ImageCharacterDna | null = null;
+
+  try {
+    const res = await fetch('/api/ai/image-to-character', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64: resized.base64,
+        mimeType: resized.mimeType,
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.skinTone && data?.primaryColor) {
+        dna = data as ImageCharacterDna;
+      }
+    }
+  } catch {
+    // Offline or API unavailable — fall back cleanly to local pixel DNA extraction
+  }
+
+  if (!dna) {
+    dna = await extractLocalCharacterDna(resized.dataUrl, file.name);
+  }
+
+  const portrait: AvatarPortraitConfig = {
+    ...createDefaultPortraitConfig(resized.dataUrl, dna.characterLabel),
+    mode: preferredMode,
+    zoom: dna.framing?.zoom ?? 1.08,
+    offsetX: dna.framing?.offsetX ?? 0,
+    offsetY: dna.framing?.offsetY ?? 0.04,
+  };
+
+  const patch: Partial<AvatarConfig> = {
+    id: dna.baseAvatarId,
+    skinTone: dna.skinTone,
+    hairColor: dna.hairColor,
+    eyeColor: dna.eyeColor,
+    primaryColor: dna.primaryColor,
+    accentColor: dna.accentColor,
+    facialHair: dna.facialHair,
+    realismMode: dna.realismMode,
+    skinFinish: dna.skinFinish,
+    skinWarmth: dna.skinWarmth,
+    skinDetail: dna.skinDetail,
+    hairGloss: dna.hairGloss,
+    eyeSparkle: dna.eyeSparkle,
+    gestureIntensity: dna.gestureIntensity,
+    voice: dna.recommendedVoice,
+    portrait,
+  };
+
+  return { dna, portrait, patch };
 }
 
 export function createDefaultPortraitConfig(
@@ -197,6 +310,33 @@ export async function extractLocalCharacterDna(dataUrl: string, label?: string):
       ? '#38BDF8'
       : rgbToHex(accent.r, accent.g, accent.b);
 
+  // Estimate skin-tone centroid in upper-middle band to auto-center portraits with headroom
+  let cxSum = 0;
+  let cySum = 0;
+  let cWeight = 0;
+  for (let y = Math.floor(h * 0.14); y <= Math.floor(h * 0.62); y += 2) {
+    for (let x = Math.floor(w * 0.18); x <= Math.floor(w * 0.82); x += 2) {
+      const idx = (y * w + x) * 4;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      const warmSkin = r > 70 && r >= g * 1.02 && g >= b * 0.88 && lum > 0.24 && lum < 0.88;
+      if (warmSkin) {
+        const weight = 1 - Math.abs(x / w - 0.5) * 0.6;
+        cxSum += (x / w) * weight;
+        cySum += (y / h) * weight;
+        cWeight += weight;
+      }
+    }
+  }
+  const autoOffsetX =
+    cWeight > 12 ? Math.max(-0.22, Math.min(0.22, Math.round((0.5 - cxSum / cWeight) * 100) / 100)) : 0;
+  const autoOffsetY =
+    cWeight > 12 ? Math.max(-0.18, Math.min(0.24, Math.round((0.46 - cySum / cWeight) * 100) / 100)) : 0.04;
+  const aspect = (img.naturalWidth || 1) / Math.max(1, img.naturalHeight || 1);
+  const autoZoom = aspect < 0.82 ? 1.24 : aspect > 1.28 ? 1.18 : 1.08;
+
   const cleanName = label
     ? label.replace(/\.[^/.]+$/, '').replace(/[-_]+/g, ' ').trim().slice(0, 28)
     : 'Photo Character';
@@ -219,7 +359,7 @@ export async function extractLocalCharacterDna(dataUrl: string, label?: string):
     eyeSparkle: 0.72,
     gestureIntensity: 1.0,
     recommendedVoice: skinLum > 0.64 ? 'Kore' : 'Puck',
-    framing: { zoom: 1.08, offsetX: 0, offsetY: 0.04 },
+    framing: { zoom: autoZoom, offsetX: autoOffsetX, offsetY: autoOffsetY },
   };
 }
 

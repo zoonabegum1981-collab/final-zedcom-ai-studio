@@ -22,10 +22,26 @@ export const DEFAULT_BRAND: BrandConfig = {
   showLowerThird: true,
 };
 
+export type AvatarGenre = 'tech' | 'finance' | 'lifestyle' | 'sci-fi';
+export type AvatarGenreFilter = 'all' | AvatarGenre;
+
+export const AVATAR_GENRE_OPTIONS: Array<{ id: AvatarGenreFilter; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'tech', label: 'Tech' },
+  { id: 'finance', label: 'Finance' },
+  { id: 'lifestyle', label: 'Lifestyle' },
+  { id: 'sci-fi', label: 'Sci-Fi' },
+];
+
 export const AVATAR_PRESETS: Array<{
   id: AvatarConfig['id'];
   name: string;
   archetype: string;
+  genres: AvatarGenre[];
+  expressions: Array<
+    'neutral' | 'happy' | 'laugh' | 'giggle' | 'sad' | 'cry' | 'fear' | 'shout' | 'frown' | 'angry' | 'surprise' | 'smirk'
+  >;
+  lightingStyles: AvatarConfig['stage'][];
   description: string;
   defaults: Omit<AvatarConfig, 'stage' | 'camera'>;
 }> = [
@@ -33,6 +49,9 @@ export const AVATAR_PRESETS: Array<{
     id: 'nova',
     name: 'Aarav',
     archetype: 'Hoodie Adventurer',
+    genres: ['tech', 'sci-fi'],
+    expressions: ['happy', 'surprise', 'smirk', 'fear', 'neutral'],
+    lightingStyles: ['cyclorama', 'cyber_neon', 'obsidian_loft', 'skyline'],
     description: 'Cream zip hoodie, cobalt blue tee, cargo shorts, red sneakers & spiky chestnut hair.',
     defaults: {
       id: 'nova',
@@ -58,6 +77,9 @@ export const AVATAR_PRESETS: Array<{
     id: 'kai',
     name: 'Rohan',
     archetype: 'Sporty Skater',
+    genres: ['lifestyle', 'tech'],
+    expressions: ['happy', 'laugh', 'shout', 'angry', 'surprise'],
+    lightingStyles: ['cyclorama', 'editorial', 'obsidian', 'cyber_neon'],
     description: 'Amber varsity hoodie, studio neck headphones, teal shorts & wavy espresso hair.',
     defaults: {
       id: 'kai',
@@ -83,6 +105,9 @@ export const AVATAR_PRESETS: Array<{
     id: 'mina',
     name: 'Ananya',
     archetype: 'Cheerful Star',
+    genres: ['lifestyle', 'finance'],
+    expressions: ['happy', 'giggle', 'laugh', 'sad', 'cry'],
+    lightingStyles: ['editorial', 'cyclorama', 'zen_garden', 'skyline'],
     description: 'Flowing honey-chestnut wavy hair, sunlit freckles, warm cream cardigan & pleated skirt.',
     defaults: {
       id: 'mina',
@@ -108,6 +133,9 @@ export const AVATAR_PRESETS: Array<{
     id: 'rex',
     name: 'Kabir',
     archetype: 'Smart Explorer',
+    genres: ['finance', 'sci-fi', 'tech'],
+    expressions: ['neutral', 'frown', 'smirk', 'angry', 'fear', 'sad', 'cry', 'shout', 'giggle'],
+    lightingStyles: ['obsidian', 'obsidian_loft', 'zen_garden', 'skyline', 'editorial', 'cyber_neon'],
     description: 'Mint explorer jacket, crossbody strap, round glasses & tousled curly hair.',
     defaults: {
       id: 'rex',

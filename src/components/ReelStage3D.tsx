@@ -288,6 +288,10 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
     propRig: SetPropRig | null;
     envRig: StageEnvironmentRig | null;
     externalRig: ExternalAvatarRig | null;
+    rigCache: Map<string, AvatarRig>;
+    secondaryRigCache: Map<string, AvatarRig>;
+    propRigCache: Map<string, SetPropRig>;
+    envRigCache: Map<string, StageEnvironmentRig>;
     maxAniso: number;
     hemiLight: THREE.HemisphereLight | null;
     keyLight: THREE.DirectionalLight | null;
@@ -330,6 +334,10 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
     propRig: null,
     envRig: null,
     externalRig: null,
+    rigCache: new Map(),
+    secondaryRigCache: new Map(),
+    propRigCache: new Map(),
+    envRigCache: new Map(),
     maxAniso: 8,
     hemiLight: null,
     keyLight: null,
@@ -1553,8 +1561,28 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
     }
 
     // Build initial composite full-body 3D cartoon avatar rig
+    const initialAvatarKey = JSON.stringify({
+      id: stateRef.current.avatar.id,
+      p: stateRef.current.avatar.primaryColor,
+      a: stateRef.current.avatar.accentColor,
+      s: stateRef.current.avatar.skinTone,
+      h: stateRef.current.avatar.hairColor,
+      e: stateRef.current.avatar.eyeColor,
+      f: stateRef.current.avatar.facialHair,
+      r: stateRef.current.avatar.realismMode || 'human',
+      pm: stateRef.current.avatar.portrait?.dataUrl ? stateRef.current.avatar.portrait.mode : 'none',
+      pl: stateRef.current.avatar.portrait?.dataUrl?.length || 0,
+    });
     const rig = buildAvatarRig(stateRef.current.avatar, maxAniso);
     scene.add(rig.root);
+
+    const rigCache = new Map<string, AvatarRig>([[initialAvatarKey, rig]]);
+    const secondaryRigCache = new Map<string, AvatarRig>();
+    const propRigCache = new Map<string, SetPropRig>();
+    const envRigCache = new Map<string, StageEnvironmentRig>();
+    if (initialEnvRig) {
+      envRigCache.set(stateRef.current.avatar.stage, initialEnvRig);
+    }
 
     sceneRefs.current = {
       renderer,
@@ -1566,6 +1594,10 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
       propRig: null,
       envRig: initialEnvRig,
       externalRig: null,
+      rigCache,
+      secondaryRigCache,
+      propRigCache,
+      envRigCache,
       maxAniso,
       hemiLight,
       keyLight,
@@ -1586,17 +1618,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
       bokehPoints,
       userDragging: false,
       transitioningCamera: false,
-      lastAvatarKey: JSON.stringify({
-        id: stateRef.current.avatar.id,
-        p: stateRef.current.avatar.primaryColor,
-        a: stateRef.current.avatar.accentColor,
-        s: stateRef.current.avatar.skinTone,
-        h: stateRef.current.avatar.hairColor,
-        e: stateRef.current.avatar.eyeColor,
-        f: stateRef.current.avatar.facialHair,
-        r: stateRef.current.avatar.realismMode || 'human',
-        pm: stateRef.current.avatar.portrait?.dataUrl ? stateRef.current.avatar.portrait.mode : 'none',
-      }),
+      lastAvatarKey: initialAvatarKey,
       lastSecondaryKey: '',
       lastPropKey: '',
       lastStageKey: stateRef.current.avatar.stage,
@@ -1667,15 +1689,32 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
         f: st.avatar.facialHair,
         r: st.avatar.realismMode || 'human',
         pm: st.avatar.portrait?.dataUrl ? st.avatar.portrait.mode : 'none',
+        pl: st.avatar.portrait?.dataUrl?.length || 0,
       });
       if (avatarKey !== sr.lastAvatarKey) {
         if (sr.rig) {
-          sr.scene.remove(sr.rig.root);
-          sr.rig.dispose();
+          sr.rig.root.visible = false;
         }
-        sr.rig = buildAvatarRig(st.avatar, maxAniso);
+        let nextRig = sr.rigCache.get(avatarKey);
+        if (!nextRig) {
+          nextRig = buildAvatarRig(st.avatar, maxAniso);
+          sr.scene.add(nextRig.root);
+          // Bound GPU memory if user edits colors many times
+          if (sr.rigCache.size >= 8) {
+            const oldestKey = sr.rigCache.keys().next().value;
+            if (oldestKey && oldestKey !== avatarKey) {
+              const oldestRig = sr.rigCache.get(oldestKey);
+              if (oldestRig) {
+                sr.scene.remove(oldestRig.root);
+                oldestRig.dispose();
+              }
+              sr.rigCache.delete(oldestKey);
+            }
+          }
+          sr.rigCache.set(avatarKey, nextRig);
+        }
+        sr.rig = nextRig;
         sr.rig.root.visible = !sr.externalRig;
-        sr.scene.add(sr.rig.root);
         sr.lastAvatarKey = avatarKey;
       }
       if (sr.rig) {
@@ -1709,22 +1748,40 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             e: secCfg.eyeColor,
             f: secCfg.facialHair,
             r: secCfg.realismMode || 'human',
+            pm: secCfg.portrait?.dataUrl ? secCfg.portrait.mode : 'none',
+            pl: secCfg.portrait?.dataUrl?.length || 0,
           })
         : '';
       if (secondaryKey !== sr.lastSecondaryKey) {
         if (sr.secondaryRig) {
-          sr.scene.remove(sr.secondaryRig.root);
-          sr.secondaryRig.dispose();
+          sr.secondaryRig.root.visible = false;
           sr.secondaryRig = null;
         }
-        if (secCfg) {
-          sr.secondaryRig = buildAvatarRig(secCfg, maxAniso);
-          sr.scene.add(sr.secondaryRig.root);
+        if (secCfg && secondaryKey) {
+          let nextSecRig = sr.secondaryRigCache.get(secondaryKey);
+          if (!nextSecRig) {
+            nextSecRig = buildAvatarRig(secCfg, maxAniso);
+            sr.scene.add(nextSecRig.root);
+            if (sr.secondaryRigCache.size >= 6) {
+              const oldestKey = sr.secondaryRigCache.keys().next().value;
+              if (oldestKey && oldestKey !== secondaryKey) {
+                const oldestRig = sr.secondaryRigCache.get(oldestKey);
+                if (oldestRig) {
+                  sr.scene.remove(oldestRig.root);
+                  oldestRig.dispose();
+                }
+                sr.secondaryRigCache.delete(oldestKey);
+              }
+            }
+            sr.secondaryRigCache.set(secondaryKey, nextSecRig);
+          }
+          sr.secondaryRig = nextSecRig;
         }
         sr.lastSecondaryKey = secondaryKey;
       }
       if (sr.secondaryRig && secCfg) {
         sr.secondaryRig.applyRealismParams?.(secCfg);
+        sr.secondaryRig.applyPortraitConfig?.(secCfg.portrait, secCfg.skinTone);
       }
 
       // Show/hide secondary rig cleanly without resetting animated walking root positions every frame
@@ -1740,18 +1797,39 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
         }
       }
 
-      // Phase 2: Procedural 3D set props per scene
+      // Phase 2: Procedural 3D set props per scene (cached for instant cuts)
       const propPreset = st.movieScene?.propPreset || 'none';
       const propKey = `${propPreset}|${st.brand.accentColor || '#E5484D'}`;
       if (propKey !== sr.lastPropKey) {
         if (sr.propRig) {
-          sr.scene.remove(sr.propRig.root);
-          sr.propRig.dispose();
+          sr.propRig.root.visible = false;
           sr.propRig = null;
         }
         if (propPreset !== 'none') {
-          sr.propRig = buildSetPropGroup(propPreset, st.brand.accentColor || '#E5484D');
-          if (sr.propRig) sr.scene.add(sr.propRig.root);
+          let nextProp = sr.propRigCache.get(propKey);
+          if (!nextProp) {
+            const built = buildSetPropGroup(propPreset, st.brand.accentColor || '#E5484D');
+            if (built) {
+              nextProp = built;
+              sr.scene.add(nextProp.root);
+              if (sr.propRigCache.size >= 8) {
+                const oldestKey = sr.propRigCache.keys().next().value;
+                if (oldestKey && oldestKey !== propKey) {
+                  const oldestProp = sr.propRigCache.get(oldestKey);
+                  if (oldestProp) {
+                    sr.scene.remove(oldestProp.root);
+                    oldestProp.dispose();
+                  }
+                  sr.propRigCache.delete(oldestKey);
+                }
+              }
+              sr.propRigCache.set(propKey, nextProp);
+            }
+          }
+          if (nextProp) {
+            nextProp.root.visible = true;
+            sr.propRig = nextProp;
+          }
         }
         sr.lastPropKey = propKey;
       }
@@ -1762,13 +1840,23 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
         const customEnv = isCustomEnvironmentStage(preset.id);
 
         if (sr.envRig) {
-          sr.scene.remove(sr.envRig.root);
-          sr.envRig.dispose();
+          sr.envRig.root.visible = false;
           sr.envRig = null;
         }
         if (customEnv) {
-          sr.envRig = buildStageEnvironment(preset.id, maxAniso);
-          if (sr.envRig) sr.scene.add(sr.envRig.root);
+          let nextEnv = sr.envRigCache.get(preset.id);
+          if (!nextEnv) {
+            const builtEnv = buildStageEnvironment(preset.id, maxAniso);
+            if (builtEnv) {
+              nextEnv = builtEnv;
+              sr.scene.add(nextEnv.root);
+              sr.envRigCache.set(preset.id, nextEnv);
+            }
+          }
+          if (nextEnv) {
+            nextEnv.root.visible = true;
+            sr.envRig = nextEnv;
+          }
         }
 
         sr.scene.background = new THREE.Color(preset.bgHex);
@@ -2510,10 +2598,29 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             brow.position.y = THREE.MathUtils.damp(brow.position.y, restY + lift * 0.009, 10, dt);
             brow.rotation.z = THREE.MathUtils.damp(brow.rotation.z, side * (-secExpr.browFurrow * 0.12), 10, dt);
           });
+          const secCfgResolved = activeMovieScene?.secondaryCharacterId
+            ? resolveCharacterAvatarConfig(
+                activeMovieScene.secondaryCharacterId,
+                st.avatar,
+                st.characterOverrides
+              )
+            : null;
+          const secPhotoActive = Boolean(
+            secCfgResolved?.portrait?.dataUrl && secCfgResolved.portrait.mode === 'photo_face'
+          );
+          secRig.updatePortraitAnimation?.({
+            blinkAmt: secBlinkWeight,
+            jawOpenAmt: 0,
+            smile: secExpr.smile,
+            frown: secExpr.frown,
+            eyeSquint: secExpr.eyeSquint,
+            eyeWiden: secExpr.eyeWiden,
+            speaking: false,
+          });
           const secMouthY = secRig.mouthRestY ?? -0.095;
           secRig.mouthUpper.position.y = THREE.MathUtils.damp(secRig.mouthUpper.position.y, secExpr.smile * 0.0028, 10, dt);
           secRig.mouthUpper.position.x = Math.max(-0.0012, Math.min(0.0012, secMouthY * Math.sin(secRig.mouthUpper.rotation.z) * 0.35));
-          if (secRig.mouthSeam) secRig.mouthSeam.visible = true;
+          if (secRig.mouthSeam) secRig.mouthSeam.visible = !secPhotoActive;
           secRig.mouthCavity.visible = false;
           secRig.teethArc.visible = false;
           if (secRig.lowerTeethArc) secRig.lowerTeethArc.visible = false;
@@ -2594,21 +2701,18 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
       ro.disconnect();
       controls.dispose();
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
-      if (sceneRefs.current.rig) {
-        sceneRefs.current.rig.dispose();
-      }
-      if (sceneRefs.current.secondaryRig) {
-        sceneRefs.current.secondaryRig.dispose();
-        sceneRefs.current.secondaryRig = null;
-      }
-      if (sceneRefs.current.envRig) {
-        sceneRefs.current.envRig.dispose();
-        sceneRefs.current.envRig = null;
-      }
-      if (sceneRefs.current.propRig) {
-        sceneRefs.current.propRig.dispose();
-        sceneRefs.current.propRig = null;
-      }
+      sceneRefs.current.rigCache.forEach((cachedRig) => cachedRig.dispose());
+      sceneRefs.current.rigCache.clear();
+      sceneRefs.current.rig = null;
+      sceneRefs.current.secondaryRigCache.forEach((cachedRig) => cachedRig.dispose());
+      sceneRefs.current.secondaryRigCache.clear();
+      sceneRefs.current.secondaryRig = null;
+      sceneRefs.current.envRigCache.forEach((cachedEnv) => cachedEnv.dispose());
+      sceneRefs.current.envRigCache.clear();
+      sceneRefs.current.envRig = null;
+      sceneRefs.current.propRigCache.forEach((cachedProp) => cachedProp.dispose());
+      sceneRefs.current.propRigCache.clear();
+      sceneRefs.current.propRig = null;
       if (sceneRefs.current.externalRig) {
         sceneRefs.current.externalRig.dispose();
         sceneRefs.current.externalRig = null;

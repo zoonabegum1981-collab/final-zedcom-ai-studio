@@ -10,6 +10,7 @@ import {
   FlipHorizontal2,
   FolderArchive,
   Globe,
+  ImagePlus,
   Loader2,
   Pause,
   Play,
@@ -32,6 +33,12 @@ import { MovieScenesPanel } from './MovieScenesPanel';
 import { TimelineAudioMixer } from './TimelineAudioMixer';
 import { TimelineSfxTriggerBar } from './TimelineSfxTriggerBar';
 import { ImageTo3DPanel } from './ImageTo3DPanel';
+import {
+  convertImageFileToCharacterDna,
+  loadSavedCustomAvatars,
+  saveCustomAvatars,
+  type SavedCustomAvatar,
+} from '../utils/imageToCharacter';
 import { triggerLiveSoundboardSfx } from '../utils/audioLibrary';
 import {
   extractRigOverrideFromAvatar,
@@ -43,7 +50,12 @@ import {
   getLanguageMeta,
   LANGUAGE_OPTIONS,
 } from '../data/languages';
-import { AVATAR_PRESETS, STAGE_PRESETS } from '../data/seedData';
+import {
+  AVATAR_GENRE_OPTIONS,
+  AVATAR_PRESETS,
+  STAGE_PRESETS,
+  type AvatarGenreFilter,
+} from '../data/seedData';
 import {
   getHighlightSecondaryColor,
   isLightHighlightColor,
@@ -211,7 +223,35 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
 ) {
   const stageRef = useRef<ReelStage3DHandle | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const preloadAudioRef = useRef<HTMLAudioElement | null>(null);
   const bgMusicRef = useRef<HTMLAudioElement | null>(null);
+  const wavBlobCacheRef = useRef<Map<string, string>>(new Map());
+  const getOrCreateWavBlobUrl = (audioBase64: string): string => {
+    const cache = wavBlobCacheRef.current;
+    const existing = cache.get(audioBase64);
+    if (existing) return existing;
+    try {
+      const clean = audioBase64.replace(/^data:[^;]+;base64,/, '');
+      const bin = atob(clean);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: 'audio/wav' });
+      const url = URL.createObjectURL(blob);
+      // Cap cache size to prevent unbounded memory usage
+      if (cache.size >= 40) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey) {
+          const oldestUrl = cache.get(oldestKey);
+          if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+          cache.delete(oldestKey);
+        }
+      }
+      cache.set(audioBase64, url);
+      return url;
+    } catch {
+      return `data:audio/wav;base64,${audioBase64}`;
+    }
+  };
   const analyserRef = useRef<{
     ctx: AudioContext;
     analyser: AnalyserNode;
@@ -238,7 +278,13 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     utterSceneIdRef.current = null;
     clearTtsAdvanceTimer();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+      try {
+        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+          window.speechSynthesis.cancel();
+        }
+      } catch {
+        // Ignore browser TTS cancel errors
+      }
     }
   };
   const attachTtsSyncCallbacks = (utter: SpeechSynthesisUtterance, sceneId?: string) => {
@@ -254,16 +300,20 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       if (sceneId && utterSceneIdRef.current === sceneId) {
         utterSceneIdRef.current = null;
         clearTtsAdvanceTimer();
-        ttsAdvanceTimerRef.current = window.setTimeout(() => {
-          ttsAdvanceTimerRef.current = null;
-          advanceSceneHandlerRef.current(sceneId);
-        }, 40);
+        // Immediate seamless advance to the next scene
+        advanceSceneHandlerRef.current(sceneId);
       }
     };
-    utter.onerror = () => {
+    utter.onerror = (ev) => {
       pulse(0, 0);
+      const errCode = (ev as SpeechSynthesisErrorEvent | undefined)?.error;
+      // Harmless cancel/interrupt events happen on normal scene cuts — ignore cleanly
+      if (errCode === 'canceled' || errCode === 'interrupted') {
+        return;
+      }
       if (sceneId && utterSceneIdRef.current === sceneId) {
         utterSceneIdRef.current = null;
+        // Never stall on a broken TTS utterance — continue playing as one clip
       }
     };
   };
@@ -273,6 +323,66 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   const [drawerCharacterId, setDrawerCharacterId] = useState<AvatarId>(activeReel.avatar.id);
   const [drawerPreviewCamera, setDrawerPreviewCamera] = useState<CameraPreset | null>(null);
   const [drawerSoloPreview, setDrawerSoloPreview] = useState(false);
+  const [avatarGenreFilter, setAvatarGenreFilter] = useState<AvatarGenreFilter>('all');
+  const [avatarExpressionFilter, setAvatarExpressionFilter] = useState<'all' | Exclude<FaceExpressionPreset, 'auto'>>('all');
+  const [avatarLightingFilter, setAvatarLightingFilter] = useState<'all' | AvatarConfig['stage']>('all');
+  const quickImageInputRef = useRef<HTMLInputElement | null>(null);
+  const [quickConvertingImage, setQuickConvertingImage] = useState(false);
+  const [savedCustomAvatars, setSavedCustomAvatars] = useState<SavedCustomAvatar[]>(() =>
+    loadSavedCustomAvatars()
+  );
+
+  const avatarGenreCounts = useMemo(() => {
+    const counts: Record<AvatarGenreFilter, number> = {
+      all: AVATAR_PRESETS.length,
+      tech: 0,
+      finance: 0,
+      lifestyle: 0,
+      'sci-fi': 0,
+    };
+    for (const preset of AVATAR_PRESETS) {
+      for (const genre of preset.genres) {
+        counts[genre] += 1;
+      }
+    }
+    return counts;
+  }, []);
+
+  const filteredAvatarPresets = useMemo(() => {
+    let list = AVATAR_PRESETS.filter((preset) => {
+      if (avatarGenreFilter !== 'all' && !preset.genres.includes(avatarGenreFilter)) return false;
+      if (avatarExpressionFilter !== 'all' && !preset.expressions.includes(avatarExpressionFilter)) {
+        return false;
+      }
+      if (avatarLightingFilter !== 'all' && !preset.lightingStyles.includes(avatarLightingFilter)) {
+        return false;
+      }
+      return true;
+    });
+    if (avatarGenreFilter !== 'all') {
+      list = [...list].sort(
+        (a, b) => a.genres.indexOf(avatarGenreFilter) - b.genres.indexOf(avatarGenreFilter)
+      );
+    } else if (avatarExpressionFilter !== 'all') {
+      list = [...list].sort(
+        (a, b) =>
+          a.expressions.indexOf(avatarExpressionFilter) -
+          b.expressions.indexOf(avatarExpressionFilter)
+      );
+    } else if (avatarLightingFilter !== 'all') {
+      list = [...list].sort(
+        (a, b) =>
+          a.lightingStyles.indexOf(avatarLightingFilter) -
+          b.lightingStyles.indexOf(avatarLightingFilter)
+      );
+    }
+    return list;
+  }, [avatarGenreFilter, avatarExpressionFilter, avatarLightingFilter]);
+
+  const hasActiveAvatarFilter =
+    avatarGenreFilter !== 'all' ||
+    avatarExpressionFilter !== 'all' ||
+    avatarLightingFilter !== 'all';
 
   const [tab, setTab] = useState<InspectorTab>('script');
   const [aspectMode, setAspectMode] = useState<'vertical' | 'cinema'>('vertical');
@@ -287,12 +397,19 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   const [synthesizingSceneId, setSynthesizingSceneId] = useState<string | null>(null);
   const [synthesizingAllVoices, setSynthesizingAllVoices] = useState(false);
   const lastSpokenSceneRef = useRef<string | null>(null);
+  const lastAdvanceAtMsRef = useRef<number>(0);
+  const activeAudioBase64Ref = useRef<string | undefined>(undefined);
+  const activeAvatarRef = useRef(activeReel.avatar);
+  activeAvatarRef.current = activeReel.avatar;
+  const audioMixRef = useRef(activeReel.audioMix);
+  audioMixRef.current = activeReel.audioMix;
   const wallClockAnchorRef = useRef<{ startedAtMs: number; startTimeSec: number }>({
     startedAtMs: 0,
     startTimeSec: 0,
   });
   const pendingSeekSecRef = useRef<number | null>(null);
   const activeSceneStartRef = useRef(0);
+  const activeSceneEndRef = useRef(0);
   const lastAudioSrcKeyRef = useRef<string>('');
   const liveBedActiveRef = useRef(false);
   const [audioMutedNotice, setAudioMutedNotice] = useState(false);
@@ -387,6 +504,8 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       liveBedActiveRef.current = false;
       analyserRef.current?.pitchShifter.dispose();
       Object.values(synthCacheRef.current).forEach((u) => URL.revokeObjectURL(u));
+      wavBlobCacheRef.current.forEach((u) => URL.revokeObjectURL(u));
+      wavBlobCacheRef.current.clear();
       if (customUploadUrlRef.current) URL.revokeObjectURL(customUploadUrlRef.current);
     };
   }, []);
@@ -480,10 +599,88 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     [isMovieActive, playbackMovieScenes, currentTime]
   );
 
-  // Keep live scene-advance handler current so audio/TTS end jumps straight to the next scene with zero long pause
+  // Helper to immediately launch audio/TTS for a specific movie scene (zero React round-trip delay)
+  const playSceneAudioImmediate = (sc: MovieScene, seekSec = 0) => {
+    const tone = resolveCharacterVoiceTone(activeAvatarRef.current, sc.characterId);
+    const muted = Boolean(audioMix.muted);
+    const voiceVol = Math.max(0, Math.min(1, muted ? 0 : audioMix.voiceVolume));
+
+    if (sc.audioBase64 && audioRef.current) {
+      cancelSpeechSynthesis();
+      const el = audioRef.current;
+      el.muted = muted;
+      el.volume = voiceVol;
+      (el as HTMLAudioElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean }).preservesPitch = true;
+      (el as HTMLAudioElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
+      el.playbackRate = tone.speed;
+      analyserRef.current?.pitchShifter.setPitch(tone.pitch);
+
+      const blobUrl = getOrCreateWavBlobUrl(sc.audioBase64);
+      if (lastAudioSrcKeyRef.current !== sc.audioBase64 || el.src !== blobUrl) {
+        lastAudioSrcKeyRef.current = sc.audioBase64;
+        pendingSeekSecRef.current = seekSec > 0.04 ? seekSec : null;
+        el.src = blobUrl;
+        el.load();
+      } else {
+        try {
+          el.currentTime = seekSec;
+        } catch {
+          pendingSeekSecRef.current = seekSec;
+        }
+      }
+
+      lastSpokenSceneRef.current = sc.id;
+      const playPromise = el.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            ensureAudioAnalyser().catch(() => {});
+          })
+          .catch(() => {
+            // AbortError or autoplay block — keep visual playback flowing smoothly
+          });
+      }
+      return;
+    }
+
+    audioRef.current?.pause();
+    lastAudioSrcKeyRef.current = '';
+    if ('speechSynthesis' in window && sc.dialogue.trim() && !muted) {
+      cancelSpeechSynthesis();
+      try {
+        window.speechSynthesis.resume();
+      } catch {
+        // Ignore
+      }
+      const utter = new SpeechSynthesisUtterance(sc.dialogue);
+      utter.lang = langMeta.ttsLang;
+      const voices = window.speechSynthesis.getVoices();
+      const preferred = findPreferredSpeechVoice(voices, language);
+      if (preferred) utter.voice = preferred;
+      const baseRate = deliveryMode === 'song' ? 1.0 : langMeta.speechRate;
+      utter.rate = Math.max(0.5, Math.min(2.0, baseRate * tone.speed));
+      utter.pitch = Math.max(0.5, Math.min(2.0, tone.pitch));
+      lastSpokenSceneRef.current = sc.id;
+      attachTtsSyncCallbacks(utter, sc.id);
+      try {
+        window.speechSynthesis.speak(utter);
+      } catch {
+        utterSceneIdRef.current = null;
+      }
+    } else {
+      lastSpokenSceneRef.current = sc.id;
+    }
+  };
+
+  // Keep live scene-advance handler current so audio/TTS end jumps straight to the next scene with zero pause
   advanceSceneHandlerRef.current = (finishedSceneId?: string) => {
     if (!isPlaying || exporting || !isMovieActive || !activeMovieInfo) return;
     if (finishedSceneId && activeMovieInfo.scene.id !== finishedSceneId) return;
+    const nowMs = performance.now();
+    // Guard against double-advance from near-simultaneous timeupdate + ended events
+    if (nowMs - lastAdvanceAtMsRef.current < 120) return;
+    lastAdvanceAtMsRef.current = nowMs;
+
     const nextIdx = activeMovieInfo.index + 1;
     if (nextIdx >= playbackMovieScenes.length) {
       setIsPlaying(false);
@@ -498,12 +695,16 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       setCurrentTime(0);
       return;
     }
+    const nextScene = playbackMovieScenes[nextIdx];
     const nextStartSec = activeMovieInfo.endSec;
+    activeSceneStartRef.current = nextStartSec;
+    activeSceneEndRef.current = nextStartSec + Math.max(0.5, nextScene.durationSec);
     wallClockAnchorRef.current = {
-      startedAtMs: performance.now(),
+      startedAtMs: nowMs,
       startTimeSec: nextStartSec,
     };
-    lastSpokenSceneRef.current = null;
+    // Start next scene audio immediately before React re-renders so cuts sound like ONE clip
+    playSceneAudioImmediate(nextScene, 0);
     setCurrentTime(nextStartSec);
   };
 
@@ -624,8 +825,32 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     [activeReel.tags, activeReel.title, activeReel.hook]
   );
 
-  // Keep scene start time ref aligned for millisecond-accurate Movie Mode A/V sync
+  // Keep scene boundary & audio refs aligned for glitch-free Movie Mode A/V sync
   activeSceneStartRef.current = activeMovieInfo ? activeMovieInfo.startSec : 0;
+  activeSceneEndRef.current = activeMovieInfo ? activeMovieInfo.endSec : durationSec;
+  activeAudioBase64Ref.current = activeAudioBase64;
+
+  // Lookahead-preload the NEXT scene's audio Blob URL so scene cuts trigger instantly with zero buffer delay
+  useEffect(() => {
+    if (!isMovieActive) return;
+    const nextIdx = activeMovieInfo ? activeMovieInfo.index + 1 : 0;
+    const nextScene = playbackMovieScenes[nextIdx];
+    const nextB64 = nextScene?.audioBase64;
+    if (!nextB64 || !preloadAudioRef.current) return;
+    const url = getOrCreateWavBlobUrl(nextB64);
+    if (preloadAudioRef.current.src !== url) {
+      preloadAudioRef.current.src = url;
+      preloadAudioRef.current.load();
+    }
+  }, [isMovieActive, activeMovieInfo?.index, playbackMovieScenes]);
+
+  // Pre-warm all movie scene WAV Blob URLs when the storyboard updates
+  useEffect(() => {
+    if (!isMovieActive) return;
+    for (const sc of playbackMovieScenes) {
+      if (sc.audioBase64) getOrCreateWavBlobUrl(sc.audioBase64);
+    }
+  }, [isMovieActive, playbackMovieScenes]);
 
   // Auto-speak / play per-scene audio when crossing scene boundaries in Movie Mode
   useEffect(() => {
@@ -635,58 +860,11 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     }
     const sc = activeMovieInfo.scene;
     if (lastSpokenSceneRef.current === sc.id) return;
-    lastSpokenSceneRef.current = sc.id;
     wallClockAnchorRef.current = {
       startedAtMs: performance.now(),
-      startTimeSec: currentTime,
+      startTimeSec: activeMovieInfo.startSec + Math.max(0, activeMovieInfo.localTimeSec),
     };
-
-    const sceneTone = resolveCharacterVoiceTone(activeReel.avatar, sc.characterId);
-
-    if (sc.audioBase64 && audioRef.current) {
-      cancelSpeechSynthesis();
-      const targetSrc = `data:audio/wav;base64,${sc.audioBase64}`;
-      const el = audioRef.current;
-      el.muted = Boolean(audioMix.muted);
-      el.volume = Math.max(0, Math.min(1, audioMix.muted ? 0 : audioMix.voiceVolume));
-      (el as HTMLAudioElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean }).preservesPitch = true;
-      (el as HTMLAudioElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
-      el.playbackRate = sceneTone.speed;
-      analyserRef.current?.pitchShifter.setPitch(sceneTone.pitch);
-      const seekSec = Math.max(0, activeMovieInfo.localTimeSec);
-      if (lastAudioSrcKeyRef.current !== sc.audioBase64 || el.getAttribute('src') !== targetSrc) {
-        lastAudioSrcKeyRef.current = sc.audioBase64;
-        pendingSeekSecRef.current = seekSec;
-        if (el.getAttribute('src') !== targetSrc) {
-          el.src = targetSrc;
-        }
-      } else {
-        try {
-          el.currentTime = seekSec;
-        } catch {
-          pendingSeekSecRef.current = seekSec;
-        }
-      }
-      el.play().catch(() => {});
-    } else if ('speechSynthesis' in window && sc.dialogue.trim() && !audioMix.muted) {
-      audioRef.current?.pause();
-      cancelSpeechSynthesis();
-      try {
-        window.speechSynthesis.resume();
-      } catch {
-        // Ignore
-      }
-      const utter = new SpeechSynthesisUtterance(sc.dialogue);
-      utter.lang = langMeta.ttsLang;
-      const voices = window.speechSynthesis.getVoices();
-      const preferred = findPreferredSpeechVoice(voices, language);
-      if (preferred) utter.voice = preferred;
-      const baseRate = deliveryMode === 'song' ? 1.0 : langMeta.speechRate;
-      utter.rate = Math.max(0.5, Math.min(2.0, baseRate * sceneTone.speed));
-      utter.pitch = Math.max(0.5, Math.min(2.0, sceneTone.pitch));
-      attachTtsSyncCallbacks(utter, sc.id);
-      window.speechSynthesis.speak(utter);
-    }
+    playSceneAudioImmediate(sc, Math.max(0, activeMovieInfo.localTimeSec));
   }, [
     isPlaying,
     exporting,
@@ -695,7 +873,6 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     deliveryMode,
     audioMix.muted,
     audioMix.voiceVolume,
-    activeReel.avatar,
   ]);
 
   // Sync background instrumental bed playback, looping, fades, and voiceover auto-ducking
@@ -929,7 +1106,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     await ensureSynthTrack(preset.id, audioMix.bpmOverride ?? preset.defaultBpm);
   };
 
-  // Advance playback timer in true 1.0x real-time wall clock (or locked to real WAV audio currentTime)
+  // Advance playback timer in true 1.0x continuous real-time clock across all scenes (zero restart stutter)
   useEffect(() => {
     if (!isPlaying || exporting) {
       setAudioEnergy(0);
@@ -948,8 +1125,9 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
 
     const loop = (now: number) => {
       const el = audioRef.current;
+      const hasSceneAudio = Boolean(activeAudioBase64Ref.current);
       const audioPlaying = Boolean(
-        el && !el.paused && !el.ended && el.readyState >= 2 && activeAudioBase64
+        el && !el.paused && !el.ended && el.readyState >= 2 && hasSceneAudio
       );
 
       // Extract real-time phonetic formants every animation frame with zero React re-renders
@@ -981,25 +1159,40 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         audioFormantRef.current = EMPTY_FORMANTS;
       }
 
+      // Lookahead seamless scene cut when WAV clip is within 25ms of ending
+      if (
+        isMovieActive &&
+        audioPlaying &&
+        el &&
+        Number.isFinite(el.duration) &&
+        el.duration > 0.35 &&
+        el.currentTime >= el.duration - 0.025
+      ) {
+        advanceSceneHandlerRef.current();
+      }
+
       const elapsedSinceUi = now - lastUiUpdate;
-      if (elapsedSinceUi >= 55) {
+      if (elapsedSinceUi >= 45) {
         if (audioFormantRef.current.active) {
           setAudioEnergy(audioFormantRef.current.energy);
         }
 
+        const anchor = wallClockAnchorRef.current;
+        const wallTime = anchor.startTimeSec + (now - anchor.startedAtMs) / 1000;
         let nextTime: number;
-        if (audioPlaying && el) {
-          nextTime = isMovieActive
+
+        if (audioPlaying && el && el.currentTime > 0.01) {
+          const audioTime = isMovieActive
             ? activeSceneStartRef.current + el.currentTime
             : el.currentTime;
-          // Keep wall-clock anchor aligned so pauses/scene ends continue smoothly with zero jump
+          // Keep playback smoothly monotonic inside each scene while locked to real audio progress
+          nextTime = Math.max(audioTime, Math.min(audioTime + 0.12, wallTime));
           wallClockAnchorRef.current = {
             startedAtMs: now,
             startTimeSec: nextTime,
           };
         } else {
-          const anchor = wallClockAnchorRef.current;
-          nextTime = anchor.startTimeSec + (now - anchor.startedAtMs) / 1000;
+          nextTime = wallTime;
         }
 
         if (nextTime >= durationSec) {
@@ -1025,7 +1218,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, exporting, durationSec, isMovieActive, activeAudioBase64]);
+  }, [isPlaying, exporting, durationSec, isMovieActive]);
 
   const ensureAudioAnalyser = async () => {
     const el = audioRef.current;
@@ -1129,18 +1322,18 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       }
     }
 
-    // Start active voiceover directly inside the click gesture (both Movie Mode & Single-Reel Mode)
-    const startMovieInfo = isMovieActive ? getActiveMovieScene(movieScenes, startTime) : null;
+    // Start active voiceover directly inside the click gesture (always aligned to playbackMovieScenes)
+    const startMovieInfo = isMovieActive ? getActiveMovieScene(playbackMovieScenes, startTime) : null;
     const startAudioBase64 = startMovieInfo ? startMovieInfo.scene.audioBase64 : activeReel.audioBase64;
     const startSeekSec = startMovieInfo ? Math.max(0, startMovieInfo.localTimeSec) : startTime;
     const startDialogue = startMovieInfo ? startMovieInfo.scene.dialogue : effectiveScript;
 
-    const startCharacterId: AvatarId = startMovieInfo
-      ? startMovieInfo.scene.characterId
-      : activeReel.avatar.id;
-    const startTone = resolveCharacterVoiceTone(activeReel.avatar, startCharacterId);
-
-    if (startAudioBase64 && audioRef.current) {
+    if (startMovieInfo) {
+      activeSceneStartRef.current = startMovieInfo.startSec;
+      activeSceneEndRef.current = startMovieInfo.endSec;
+      playSceneAudioImmediate(startMovieInfo.scene, startSeekSec);
+    } else if (startAudioBase64 && audioRef.current) {
+      const startTone = resolveCharacterVoiceTone(activeReel.avatar, activeReel.avatar.id);
       const el = audioRef.current;
       el.muted = Boolean(audioMix.muted);
       el.volume = Math.max(0, Math.min(1, audioMix.muted ? 0 : audioMix.voiceVolume));
@@ -1148,11 +1341,12 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       (el as HTMLAudioElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
       el.playbackRate = startTone.speed;
       analyserRef.current?.pitchShifter.setPitch(startTone.pitch);
-      const targetSrc = `data:audio/wav;base64,${startAudioBase64}`;
-      if (lastAudioSrcKeyRef.current !== startAudioBase64 || el.getAttribute('src') !== targetSrc) {
+      const blobUrl = getOrCreateWavBlobUrl(startAudioBase64);
+      if (lastAudioSrcKeyRef.current !== startAudioBase64 || el.src !== blobUrl) {
         lastAudioSrcKeyRef.current = startAudioBase64;
-        pendingSeekSecRef.current = startSeekSec;
-        el.src = targetSrc;
+        pendingSeekSecRef.current = startSeekSec > 0.04 ? startSeekSec : null;
+        el.src = blobUrl;
+        el.load();
       } else {
         try {
           el.currentTime = startSeekSec;
@@ -1160,10 +1354,6 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
           pendingSeekSecRef.current = startSeekSec;
         }
       }
-      if (startMovieInfo) {
-        lastSpokenSceneRef.current = startMovieInfo.scene.id;
-      }
-      // Start native <audio> playback right inside the click gesture, then attach analyser + live pitch shifter
       el.play()
         .then(() => {
           ensureAudioAnalyser().catch(() => {});
@@ -1172,6 +1362,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
           // Proceed with visual playback if browser blocks audio
         });
     } else if ('speechSynthesis' in window && startDialogue.trim() && !audioMix.muted) {
+      const startTone = resolveCharacterVoiceTone(activeReel.avatar, activeReel.avatar.id);
       cancelSpeechSynthesis();
       try {
         window.speechSynthesis.resume();
@@ -1186,11 +1377,12 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       const baseRate = deliveryMode === 'song' ? 1.0 : langMeta.speechRate;
       utter.rate = Math.max(0.5, Math.min(2.0, baseRate * startTone.speed));
       utter.pitch = Math.max(0.5, Math.min(2.0, startTone.pitch));
-      if (startMovieInfo) {
-        lastSpokenSceneRef.current = startMovieInfo.scene.id;
+      attachTtsSyncCallbacks(utter);
+      try {
+        window.speechSynthesis.speak(utter);
+      } catch {
+        // Ignore
       }
-      attachTtsSyncCallbacks(utter, startMovieInfo?.scene.id);
-      window.speechSynthesis.speak(utter);
     }
 
     setIsPlaying(true);
@@ -1396,6 +1588,139 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     }));
     onUpdateReel({ ...activeReel, movieScenes: nextScenes });
     onNotify(`${preset.name} assigned as lead in all ${nextScenes.length} scenes.`, 'success');
+  };
+
+  const handleApplyConvertedAvatar = (
+    patch: Partial<AvatarConfig>,
+    dnaLabel: string,
+    source: 'ai_vision' | 'local_palette',
+    applyToAllScenes = false
+  ) => {
+    if (externalAvatarFile) {
+      setExternalAvatarFile(null);
+      setExternalAvatarInfo(null);
+      setExternalAvatarFlip(false);
+    }
+
+    const targetId = patch.id || activeReel.avatar.id;
+    const mergedAvatar: AvatarConfig = {
+      ...activeReel.avatar,
+      ...patch,
+      id: targetId,
+      stage: activeReel.avatar.stage,
+      camera: activeReel.avatar.camera,
+      characterVoiceTones: activeReel.avatar.characterVoiceTones,
+    };
+
+    const overridePatch: AvatarRigOverride = extractRigOverrideFromAvatar(patch);
+    const nextOverrides: Partial<Record<AvatarId, AvatarRigOverride>> = {
+      ...(activeReel.characterOverrides || {}),
+      [targetId]: {
+        ...(activeReel.characterOverrides?.[targetId] || {}),
+        ...overridePatch,
+      },
+    };
+
+    const nextScenes =
+      applyToAllScenes && movieScenes.length > 0
+        ? movieScenes.map((sc) => ({
+            ...sc,
+            characterId: targetId,
+            ...(patch.voice ? { voice: patch.voice } : {}),
+            ...(sc.secondaryCharacterId === targetId
+              ? {
+                  secondaryCharacterId:
+                    AVATAR_PRESETS.find((p) => p.id !== targetId)?.id || 'kai',
+                }
+              : {}),
+          }))
+        : activeReel.movieScenes;
+
+    onUpdateReel({
+      ...activeReel,
+      avatar: mergedAvatar,
+      characterOverrides: nextOverrides,
+      movieScenes: nextScenes,
+    });
+
+    const dataUrl = patch.portrait?.dataUrl;
+    if (dataUrl) {
+      const nextEntry: SavedCustomAvatar = {
+        id: `custom-${Date.now()}`,
+        label: dnaLabel || 'Custom 3D Avatar',
+        baseAvatarId: targetId,
+        source,
+        createdAt: new Date().toISOString(),
+        patch: { ...patch, id: targetId },
+      };
+      setSavedCustomAvatars((prev) => {
+        const deduped = prev.filter((item) => item.patch.portrait?.dataUrl !== dataUrl);
+        const nextList = [nextEntry, ...deduped].slice(0, 8);
+        saveCustomAvatars(nextList);
+        return nextList;
+      });
+    }
+  };
+
+  const handleSelectSavedAvatar = (item: SavedCustomAvatar) => {
+    if (externalAvatarFile) {
+      setExternalAvatarFile(null);
+      setExternalAvatarInfo(null);
+      setExternalAvatarFlip(false);
+    }
+    const targetId = item.patch.id || item.baseAvatarId || activeReel.avatar.id;
+    const overridePatch: AvatarRigOverride = extractRigOverrideFromAvatar(item.patch);
+    onUpdateReel({
+      ...activeReel,
+      avatar: {
+        ...activeReel.avatar,
+        ...item.patch,
+        id: targetId,
+        stage: activeReel.avatar.stage,
+        camera: activeReel.avatar.camera,
+        characterVoiceTones: activeReel.avatar.characterVoiceTones,
+      },
+      characterOverrides: {
+        ...(activeReel.characterOverrides || {}),
+        [targetId]: {
+          ...(activeReel.characterOverrides?.[targetId] || {}),
+          ...overridePatch,
+        },
+      },
+    });
+    onNotify(`Loaded "${item.label}" 3D avatar onto the stage.`, 'success');
+  };
+
+  const handleDeleteSavedAvatar = (id: string) => {
+    setSavedCustomAvatars((prev) => {
+      const nextList = prev.filter((item) => item.id !== id);
+      saveCustomAvatars(nextList);
+      return nextList;
+    });
+    onNotify('Removed saved avatar from your library.', 'info');
+  };
+
+  const handleQuickImageTo3DChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setQuickConvertingImage(true);
+    try {
+      const { dna, patch } = await convertImageFileToCharacterDna(file, 'photo_face');
+      handleApplyConvertedAvatar(patch, dna.characterLabel, dna.source, true);
+      setTab('avatar');
+      onNotify(
+        movieScenes.length > 0
+          ? `Converted "${dna.characterLabel}" to 3D and applied to all ${movieScenes.length} scenes.`
+          : `Converted "${dna.characterLabel}" to a live 3D avatar — ready for video.`,
+        'success'
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not convert image into a 3D avatar.';
+      onNotify(msg, 'error');
+    } finally {
+      setQuickConvertingImage(false);
+    }
   };
 
   const handleSwapCastAcrossScenes = (charA: AvatarId, charB: AvatarId) => {
@@ -2213,11 +2538,10 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
           : 'xl:grid-cols-[minmax(320px,410px)_1fr]'
       }`}
     >
-      {/* Hidden synchronized audio element */}
+      {/* Imperatively managed synchronized audio element (no React src prop to prevent AbortError on scene cuts) */}
       <audio
         ref={audioRef}
         preload="auto"
-        src={activeAudioBase64 ? `data:audio/wav;base64,${activeAudioBase64}` : undefined}
         onLoadedMetadata={(e) => {
           if (pendingSeekSecRef.current !== null) {
             const target = Math.max(0, pendingSeekSecRef.current);
@@ -2228,6 +2552,10 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
               // Ignore seek errors
             }
           }
+        }}
+        onError={() => {
+          // Never stall or surface an error overlay if a single scene audio buffer fails to decode
+          lastAudioSrcKeyRef.current = '';
         }}
         onEnded={() => {
           if (isMovieActive) {
@@ -2243,6 +2571,8 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
           }
         }}
       />
+      {/* Hidden lookahead audio preloader so next scene audio starts instantaneously */}
+      <audio ref={preloadAudioRef} preload="auto" muted aria-hidden="true" className="hidden" />
 
       {/* Hidden looping free or uploaded background instrumental bed */}
       {effectiveBgMusicUrl && (
@@ -2800,7 +3130,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -2826,6 +3156,28 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                 className="inline-flex items-center justify-center rounded-lg border border-white/10 bg-[#18202C] p-2 text-slate-300 hover:text-white transition-colors"
               >
                 <Camera className="h-3.5 w-3.5" />
+              </button>
+              <input
+                ref={quickImageInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => void handleQuickImageTo3DChange(e)}
+              />
+              <button
+                type="button"
+                disabled={quickConvertingImage}
+                onClick={() => quickImageInputRef.current?.click()}
+                data-testid="quick-image-to-3d-btn"
+                title="One-click import image and convert to a full-featured 3D avatar for your video"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5484D]/45 bg-[#E5484D]/12 px-2.5 py-2 text-xs font-semibold text-[#FCA5A5] hover:bg-[#E5484D]/22 disabled:opacity-60 transition-colors whitespace-nowrap"
+              >
+                {quickConvertingImage ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ImagePlus className="h-3.5 w-3.5" />
+                )}
+                {quickConvertingImage ? 'Converting…' : 'Image → 3D'}
               </button>
               {onSaveArtifacts && (
                 <button
@@ -3437,23 +3789,17 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
 
               <ImageTo3DPanel
                 avatar={activeReel.avatar}
-                onApplyConvertedAvatar={(patch) => {
-                  if (externalAvatarFile) {
-                    setExternalAvatarFile(null);
-                    setExternalAvatarInfo(null);
-                    setExternalAvatarFlip(false);
-                  }
-                  onUpdateReel({
-                    ...activeReel,
-                    avatar: { ...activeReel.avatar, ...patch },
-                  });
-                }}
-                onUpdatePortrait={(portrait) =>
-                  onUpdateReel({
-                    ...activeReel,
-                    avatar: { ...activeReel.avatar, portrait },
-                  })
+                sceneCount={movieScenes.length}
+                savedAvatars={savedCustomAvatars}
+                onApplyConvertedAvatar={(patch, dnaLabel, source) =>
+                  handleApplyConvertedAvatar(patch, dnaLabel, source, false)
                 }
+                onUpdatePortrait={(portrait) =>
+                  handleUpdateCharacterOverride(activeReel.avatar.id, { portrait })
+                }
+                onUseInAllScenes={() => handleSetLeadAllScenes(activeReel.avatar.id)}
+                onSelectSavedAvatar={handleSelectSavedAvatar}
+                onDeleteSavedAvatar={handleDeleteSavedAvatar}
                 onNotify={onNotify}
               />
 
@@ -3580,9 +3926,138 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
               </div>
 
               <div>
-                <h3 className="mb-3 text-sm font-semibold text-white">Select 3D Cartoon Character</h3>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-white">Select 3D Cartoon Character</h3>
+                  <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                    {filteredAvatarPresets.length} of {AVATAR_PRESETS.length} shown
+                  </span>
+                </div>
+
+                {/* Quick-filter genre bar + Expression & Lighting dropdowns */}
+                <div className="mb-3 space-y-2">
+                  <div
+                    role="tablist"
+                    aria-label="Filter avatars by genre"
+                    className="flex flex-wrap items-center gap-1.5 rounded-lg border border-white/8 bg-[#101620] p-1"
+                  >
+                    {AVATAR_GENRE_OPTIONS.map((option) => {
+                      const active = avatarGenreFilter === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setAvatarGenreFilter(option.id)}
+                          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                            active
+                              ? 'border-[#E5484D] bg-[#E5484D]/15 text-white'
+                              : 'border-transparent bg-transparent text-slate-400 hover:border-white/10 hover:bg-white/5 hover:text-slate-200'
+                          }`}
+                        >
+                          <span>{option.label}</span>
+                          <span
+                            className={`font-mono text-[10px] tabular-nums ${
+                              active ? 'text-[#FCA5A5]' : 'text-slate-500'
+                            }`}
+                          >
+                            {avatarGenreCounts[option.id]}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                        Expression
+                      </span>
+                      <select
+                        aria-label="Filter avatars by expression"
+                        data-testid="avatar-expression-filter"
+                        value={avatarExpressionFilter}
+                        onChange={(e) => {
+                          const next = e.target.value as 'all' | Exclude<FaceExpressionPreset, 'auto'>;
+                          setAvatarExpressionFilter(next);
+                          setExpressionOverride(next === 'all' ? 'auto' : next);
+                        }}
+                        className="w-full rounded-lg border border-white/10 bg-[#101620] px-2.5 py-1.5 text-xs text-white focus:border-[#E5484D] focus:outline-none"
+                      >
+                        <option value="all">All Expressions (Auto)</option>
+                        {FACE_EXPRESSION_PRESETS.filter((p) => p.id !== 'auto').map((expr) => (
+                          <option key={expr.id} value={expr.id}>
+                            {expr.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                        Lighting Style
+                      </span>
+                      <select
+                        aria-label="Filter avatars by lighting style"
+                        data-testid="avatar-lighting-filter"
+                        value={avatarLightingFilter}
+                        onChange={(e) => {
+                          const next = e.target.value as 'all' | AvatarConfig['stage'];
+                          setAvatarLightingFilter(next);
+                          if (next !== 'all') {
+                            updateAvatar({ stage: next });
+                          }
+                        }}
+                        className="w-full rounded-lg border border-white/10 bg-[#101620] px-2.5 py-1.5 text-xs text-white focus:border-[#E5484D] focus:outline-none"
+                      >
+                        <option value="all">All Lighting Styles</option>
+                        {STAGE_PRESETS.map((stage) => (
+                          <option key={stage.id} value={stage.id}>
+                            {stage.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    {hasActiveAvatarFilter && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAvatarGenreFilter('all');
+                          setAvatarExpressionFilter('all');
+                          setAvatarLightingFilter('all');
+                          setExpressionOverride('auto');
+                        }}
+                        className="inline-flex h-[32px] items-center justify-center gap-1 rounded-lg border border-white/12 bg-[#18202C] px-2.5 text-[11px] font-medium text-slate-300 transition-colors hover:border-white/25 hover:text-white whitespace-nowrap"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {filteredAvatarPresets.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-white/12 bg-[#101620] px-4 py-6 text-center">
+                    <p className="text-xs text-slate-300">
+                      No avatar presets match this genre, expression, and lighting combination.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAvatarGenreFilter('all');
+                        setAvatarExpressionFilter('all');
+                        setAvatarLightingFilter('all');
+                        setExpressionOverride('auto');
+                      }}
+                      className="mt-2.5 inline-flex items-center gap-1 rounded-md border border-[#E5484D]/45 bg-[#E5484D]/15 px-3 py-1 text-[11px] font-semibold text-[#FCA5A5] transition-colors hover:bg-[#E5484D]/25"
+                    >
+                      Clear Filters
+                    </button>
+                  </div>
+                ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {AVATAR_PRESETS.map((preset) => {
+                  {filteredAvatarPresets.map((preset) => {
                     const active = !externalAvatarInfo && activeReel.avatar.id === preset.id;
                     return (
                       <button
@@ -3625,10 +4100,26 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                         <p className="mt-1 text-xs leading-relaxed text-slate-400">
                           {preset.description}
                         </p>
+                        <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] font-medium uppercase tracking-wider text-slate-500">
+                          {preset.genres.map((genre) => {
+                            const label =
+                              AVATAR_GENRE_OPTIONS.find((opt) => opt.id === genre)?.label || genre;
+                            const isMatched = avatarGenreFilter === genre;
+                            return (
+                              <span
+                                key={genre}
+                                className={isMatched ? 'text-[#FCA5A5]' : 'text-slate-500'}
+                              >
+                                {label}
+                              </span>
+                            );
+                          })}
+                        </div>
                       </button>
                     );
                   })}
                 </div>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-4 border-t border-white/10 pt-5 sm:grid-cols-3 lg:grid-cols-5">
@@ -4477,17 +4968,14 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         onSwapCastAcrossScenes={handleSwapCastAcrossScenes}
         onUpdateScene={handleUpdateScene}
         onJumpToScene={handleJumpToScene}
-        onApplyConvertedAvatar={(patch) => {
-          if (externalAvatarFile) {
-            setExternalAvatarFile(null);
-            setExternalAvatarInfo(null);
-            setExternalAvatarFlip(false);
-          }
-          onUpdateReel({
-            ...activeReel,
-            avatar: { ...activeReel.avatar, ...patch },
-          });
-        }}
+        onApplyConvertedAvatar={(patch) =>
+          handleApplyConvertedAvatar(
+            patch,
+            patch.portrait?.label || 'Custom 3D Avatar',
+            'local_palette',
+            false
+          )
+        }
         onNotify={onNotify}
       />
     </div>
