@@ -4,78 +4,150 @@ import {
   ChevronUp,
   Loader2,
   Music2,
+  Pause,
+  Play,
+  Shuffle,
   SlidersHorizontal,
+  Sparkles,
   Upload,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { SOUNDTRACK_MOODS } from '../utils/musicSynth';
+import { AUDIO_LIBRARY_ITEMS } from '../utils/audioLibrary';
+import {
+  SOUNDTRACK_CATEGORIES,
+  SOUNDTRACK_MOODS,
+  type SoundtrackCategory,
+  type SoundtrackMoodId,
+} from '../utils/musicSynth';
 import { buildMusicWaveformBars } from '../utils/studioLogic';
-import type { AudioMixConfig, AudioMixTrackId } from '../types/studio';
+import type { AudioMixConfig, AudioMixMode, AudioMixTrackId } from '../types/studio';
+
+const AMBIENT_BED_ITEMS = AUDIO_LIBRARY_ITEMS.filter((i) => i.kind === 'ambient');
 
 interface TimelineAudioMixerProps {
   audioMix: AudioMixConfig;
+  autoSelectedMoodId: SoundtrackMoodId | null;
+  autoModeEnabled: boolean;
   durationSec: number;
   currentTimeSec: number;
   isSynthesizing: boolean;
   isPlaying: boolean;
+  previewingTrackId?: AudioMixTrackId | null;
   hasAttachedLabTrack: boolean;
   attachedLabLabel: string;
   hasCustomUpload: boolean;
   onChangeMix: (patch: Partial<AudioMixConfig>) => void;
+  onChangeMode: (mode: AudioMixMode) => void;
+  onShuffleAutoTrack?: () => void;
   onSelectTrack: (trackId: AudioMixTrackId) => void;
+  onPreviewTrack?: (trackId: AudioMixTrackId) => void;
   onUploadFile: (file: File) => void;
   onSeek: (timeSec: number) => void;
   onApplyBpm: () => void;
 }
 
-const MOOD_ACCENT: Record<string, string> = {
-  cinematic_thriller: '#E5484D',
-  tech_pulse: '#3B82F6',
-  bollywood_warm: '#F59E0B',
-  inspiring_doc: '#10B981',
-  lofi_chill: '#8B5CF6',
-  epic_action: '#F97316',
-  custom: '#06B6D4',
-};
+type PickerCategory = 'all' | SoundtrackCategory | 'ambient';
 
 export function TimelineAudioMixer({
   audioMix,
+  autoSelectedMoodId,
+  autoModeEnabled,
   durationSec,
   currentTimeSec,
   isSynthesizing,
   isPlaying,
+  previewingTrackId = null,
   hasAttachedLabTrack,
   attachedLabLabel,
   hasCustomUpload,
   onChangeMix,
+  onChangeMode,
+  onShuffleAutoTrack,
   onSelectTrack,
+  onPreviewTrack,
   onUploadFile,
   onSeek,
   onApplyBpm,
 }: TimelineAudioMixerProps) {
   const [expanded, setExpanded] = useState(false);
+  const [showBrowser, setShowBrowser] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState<PickerCategory>('all');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const effectiveMode: AudioMixMode = autoModeEnabled ? 'auto' : 'manual';
+  const activeDisplayTrackId: AudioMixTrackId =
+    effectiveMode === 'auto'
+      ? autoSelectedMoodId || 'inspiring_doc'
+      : audioMix.trackId;
+
   const selectedMoodPreset = useMemo(
-    () => SOUNDTRACK_MOODS.find((m) => m.id === audioMix.trackId) || null,
-    [audioMix.trackId]
+    () => SOUNDTRACK_MOODS.find((m) => m.id === activeDisplayTrackId) || null,
+    [activeDisplayTrackId]
   );
 
-  const isTrackActive = audioMix.trackId !== 'none';
-  const accentColor = MOOD_ACCENT[audioMix.trackId] || '#64748B';
+  const selectedAmbientItem = useMemo(
+    () => AMBIENT_BED_ITEMS.find((a) => a.id === activeDisplayTrackId) || null,
+    [activeDisplayTrackId]
+  );
+
+  const isTrackActive =
+    effectiveMode === 'auto' ? Boolean(autoSelectedMoodId) : audioMix.trackId !== 'none';
+
+  const accentColor =
+    selectedMoodPreset?.accentColor ||
+    selectedAmbientItem?.accentColor ||
+    (activeDisplayTrackId === 'custom' ? '#06B6D4' : '#64748B');
+
   const effectiveBpm = audioMix.bpmOverride ?? selectedMoodPreset?.defaultBpm ?? 96;
 
   const waveformBars = useMemo(() => {
     if (!isTrackActive) return [];
-    const seed = `${audioMix.trackId}-${effectiveBpm}-${audioMix.customLabel || ''}`;
+    const seed = `${activeDisplayTrackId}-${effectiveBpm}-${audioMix.customLabel || ''}`;
     return buildMusicWaveformBars(seed, 42, audioMix.fadeInSec, audioMix.fadeOutSec, durationSec);
-  }, [isTrackActive, audioMix.trackId, audioMix.customLabel, audioMix.fadeInSec, audioMix.fadeOutSec, effectiveBpm, durationSec]);
+  }, [
+    isTrackActive,
+    activeDisplayTrackId,
+    audioMix.customLabel,
+    audioMix.fadeInSec,
+    audioMix.fadeOutSec,
+    effectiveBpm,
+    durationSec,
+  ]);
 
   const progressPct = Math.max(0, Math.min(100, (currentTimeSec / Math.max(0.1, durationSec)) * 100));
 
+  const catalogEntries = useMemo(() => {
+    const musicItems = SOUNDTRACK_MOODS.map((m) => ({
+      id: m.id as AudioMixTrackId,
+      label: m.label,
+      meta: `${m.defaultBpm} BPM`,
+      description: m.description,
+      category: m.category as PickerCategory,
+      accentColor: m.accentColor,
+      kindLabel: 'Music',
+    }));
+    const ambientItems = AMBIENT_BED_ITEMS.map((a) => ({
+      id: a.id as AudioMixTrackId,
+      label: a.title,
+      meta: `${a.defaultDurationSec}s loop`,
+      description: a.description,
+      category: 'ambient' as PickerCategory,
+      accentColor: a.accentColor,
+      kindLabel: 'Ambient',
+    }));
+    const combined = [...musicItems, ...ambientItems];
+    if (categoryFilter === 'all') return combined;
+    return combined.filter((item) => item.category === categoryFilter);
+  }, [categoryFilter]);
+
+  const totalCatalogCount = SOUNDTRACK_MOODS.length + AMBIENT_BED_ITEMS.length;
+
   return (
-    <div className="mb-3 rounded-lg border border-white/8 bg-[#0D121A] px-2.5 py-2">
+    <div
+      className="mb-3 rounded-lg border border-white/8 bg-[#0D121A] px-2.5 py-2"
+      data-testid="timeline-audio-mixer"
+    >
       <input
         ref={fileInputRef}
         type="file"
@@ -87,6 +159,77 @@ export function TimelineAudioMixer({
           e.target.value = '';
         }}
       />
+
+      {/* Mode Bar: Automatic vs Manual Background Music */}
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div
+          role="group"
+          aria-label="Background music mode"
+          className="inline-flex items-center rounded-md border border-white/10 bg-[#151C28] p-0.5"
+        >
+          <button
+            type="button"
+            data-testid="music-mode-auto-btn"
+            onClick={() => {
+              onChangeMode('auto');
+              setShowBrowser(false);
+            }}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+              effectiveMode === 'auto'
+                ? 'bg-[#E5484D] text-white'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Sparkles className="h-2.5 w-2.5" />
+            Auto
+          </button>
+          <button
+            type="button"
+            data-testid="music-mode-manual-btn"
+            onClick={() => {
+              onChangeMode('manual');
+              setShowBrowser(true);
+            }}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+              effectiveMode === 'manual'
+                ? 'bg-[#1F2A3B] text-white ring-1 ring-white/15'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Music2 className="h-2.5 w-2.5" />
+            Manual ({totalCatalogCount})
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {effectiveMode === 'auto' && onShuffleAutoTrack && (
+            <button
+              type="button"
+              onClick={onShuffleAutoTrack}
+              data-testid="music-auto-shuffle-btn"
+              title="Pick another matching background track automatically"
+              className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-[#151C28] px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:border-white/25 hover:text-white transition-colors whitespace-nowrap"
+            >
+              <Shuffle className="h-2.5 w-2.5" />
+              Next
+            </button>
+          )}
+          {effectiveMode === 'manual' && (
+            <button
+              type="button"
+              onClick={() => setShowBrowser((v) => !v)}
+              data-testid="music-browse-toggle-btn"
+              className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                showBrowser
+                  ? 'border-[#E5484D]/50 bg-[#E5484D]/14 text-[#FCA5A5]'
+                  : 'border-white/10 bg-[#151C28] text-slate-300 hover:border-white/25 hover:text-white'
+              }`}
+            >
+              {showBrowser ? 'Hide Library' : `Browse ${totalCatalogCount}`}
+            </button>
+          )}
+        </div>
+      </div>
 
       {/* Compact single-row music lane header */}
       <div className="flex items-center gap-1.5">
@@ -101,28 +244,45 @@ export function TimelineAudioMixer({
           )}
         </span>
 
-        <select
-          aria-label="Background instrumental track"
-          value={audioMix.trackId}
-          onChange={(e) => onSelectTrack(e.target.value as AudioMixTrackId)}
-          className="min-w-0 flex-1 truncate rounded-md border border-white/10 bg-[#151C28] px-2 py-1 text-[11px] font-medium text-slate-200 focus:border-[#E5484D]/60 focus:outline-none"
-        >
-          <option value="none">No Music Track</option>
-          <optgroup label="Free Instrumental Beds">
-            {SOUNDTRACK_MOODS.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label} · {m.defaultBpm} BPM
-              </option>
-            ))}
-          </optgroup>
-          {(hasAttachedLabTrack || hasCustomUpload || audioMix.trackId === 'custom') && (
-            <optgroup label="Attached / Local Audio">
-              <option value="custom">
-                {audioMix.customLabel || (hasAttachedLabTrack ? attachedLabLabel : 'Local Audio Track')}
-              </option>
+        {effectiveMode === 'auto' ? (
+          <div className="min-w-0 flex-1 truncate rounded-md border border-white/10 bg-[#151C28] px-2 py-1 text-[11px] font-medium text-slate-200">
+            <span className="text-[#FCA5A5]">Auto:</span>{' '}
+            {selectedMoodPreset
+              ? `${selectedMoodPreset.label} · ${selectedMoodPreset.defaultBpm} BPM`
+              : 'Mood-Matched Score'}
+          </div>
+        ) : (
+          <select
+            aria-label="Background instrumental track"
+            data-testid="manual-music-select"
+            value={audioMix.trackId}
+            onChange={(e) => onSelectTrack(e.target.value as AudioMixTrackId)}
+            className="min-w-0 flex-1 truncate rounded-md border border-white/10 bg-[#151C28] px-2 py-1 text-[11px] font-medium text-slate-200 focus:border-[#E5484D]/60 focus:outline-none"
+          >
+            <option value="none">No Music Track</option>
+            <optgroup label={`Studio Music Tracks (${SOUNDTRACK_MOODS.length})`}>
+              {SOUNDTRACK_MOODS.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label} · {m.defaultBpm} BPM
+                </option>
+              ))}
             </optgroup>
-          )}
-        </select>
+            <optgroup label={`Ambient & Nature Beds (${AMBIENT_BED_ITEMS.length})`}>
+              {AMBIENT_BED_ITEMS.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.title} · {a.defaultDurationSec}s
+                </option>
+              ))}
+            </optgroup>
+            {(hasAttachedLabTrack || hasCustomUpload || audioMix.trackId === 'custom') && (
+              <optgroup label="Attached / Local Audio">
+                <option value="custom">
+                  {audioMix.customLabel || (hasAttachedLabTrack ? attachedLabLabel : 'Local Audio Track')}
+                </option>
+              </optgroup>
+            )}
+          </select>
+        )}
 
         <button
           type="button"
@@ -166,6 +326,88 @@ export function TimelineAudioMixer({
           {expanded ? <ChevronUp className="h-2.5 w-2.5" /> : <ChevronDown className="h-2.5 w-2.5" />}
         </button>
       </div>
+
+      {/* Expandable Manual Pre-Recorded Track Library Browser */}
+      {effectiveMode === 'manual' && showBrowser && (
+        <div
+          className="mt-2 space-y-2 rounded-md border border-white/8 bg-[#090D13] p-2"
+          data-testid="manual-music-browser"
+        >
+          <div className="flex flex-wrap gap-1">
+            {[
+              ...SOUNDTRACK_CATEGORIES,
+              { id: 'ambient' as const, label: `Ambient (${AMBIENT_BED_ITEMS.length})` },
+            ].map((cat) => {
+              const active = categoryFilter === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setCategoryFilter(cat.id as PickerCategory)}
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#E5484D] text-white'
+                      : 'bg-[#151C28] text-slate-400 hover:bg-[#1E2736] hover:text-slate-200'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid max-h-44 grid-cols-1 gap-1 overflow-y-auto pr-0.5 sm:grid-cols-2">
+            {catalogEntries.map((item) => {
+              const selected = audioMix.trackId === item.id;
+              const isPreviewing = previewingTrackId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className={`flex items-center gap-1.5 rounded-md border px-2 py-1.5 transition-colors ${
+                    selected
+                      ? 'border-[#E5484D]/60 bg-[#E5484D]/12 text-white'
+                      : 'border-white/6 bg-[#111722] text-slate-300 hover:border-white/20'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onPreviewTrack?.(item.id)}
+                    aria-label={isPreviewing ? `Stop ${item.label}` : `Preview ${item.label}`}
+                    title={isPreviewing ? 'Stop preview' : 'Preview track'}
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#18202C] text-slate-200 hover:border-white/30"
+                    style={isPreviewing ? { backgroundColor: item.accentColor, color: '#090D13' } : undefined}
+                  >
+                    {isPreviewing ? (
+                      <Pause className="h-2.5 w-2.5" />
+                    ) : (
+                      <Play className="h-2.5 w-2.5 ml-0.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectTrack(item.id)}
+                    className="min-w-0 flex-1 text-left"
+                    title={item.description}
+                  >
+                    <div className="flex items-center gap-1">
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: item.accentColor }}
+                      />
+                      <span className="truncate text-[10px] font-semibold leading-tight">
+                        {item.label}
+                      </span>
+                    </div>
+                    <div className="truncate font-mono text-[9px] text-slate-500">
+                      {item.kindLabel} · {item.meta}
+                    </div>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Scrubbable mini waveform lane showing fade & volume envelope */}
       {isTrackActive && (
@@ -281,7 +523,7 @@ export function TimelineAudioMixer({
             />
           </label>
 
-          {selectedMoodPreset && (
+          {selectedMoodPreset && effectiveMode === 'manual' && (
             <div className="col-span-2 flex items-center gap-2 pt-0.5">
               <div className="flex-1 space-y-1">
                 <div className="flex items-center justify-between text-slate-400">

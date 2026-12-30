@@ -19,7 +19,13 @@ import {
   Trash2,
   Volume2,
 } from 'lucide-react';
-import { COLOR_GRADE_PRESETS, TRANSITION_OPTIONS } from '../data/cinematicFx';
+import {
+  COLOR_GRADE_PRESETS,
+  EXPORT_QUICK_PRESETS,
+  resolveExportQuickPresetId,
+  TRANSITION_OPTIONS,
+  type ExportQuickPresetId,
+} from '../data/cinematicFx';
 import {
   createDefaultCameraKeyframe,
   hasCustomSceneLighting,
@@ -72,6 +78,8 @@ interface MovieScenesPanelProps {
   onAddScene: () => void;
   onDeleteScene: (sceneId: string) => void;
   onMoveScene: (index: number, delta: -1 | 1) => void;
+  renderQuality?: 'hd_1080p' | 'uhd_4k';
+  onApplyExportPreset?: (presetId: ExportQuickPresetId) => void;
 }
 
 const CAMERA_MOVE_OPTIONS: Array<{ id: CameraMove; label: string }> = [
@@ -124,6 +132,8 @@ export function MovieScenesPanel({
   onAddScene,
   onDeleteScene,
   onMoveScene,
+  renderQuality = 'uhd_4k',
+  onApplyExportPreset,
 }: MovieScenesPanelProps) {
   const [longTopic, setLongTopic] = useState('');
   const [targetSec, setTargetSec] = useState(75);
@@ -324,18 +334,35 @@ export function MovieScenesPanel({
       <div className="rounded-lg border border-white/8 bg-[#0D121A] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-semibold text-white">Cinematic Look &amp; Transitions</span>
-          <select
-            aria-label="Scene transition style"
-            value={cinematicFx.transition}
-            onChange={(e) => onUpdateCinematicFx({ transition: e.target.value as CinematicFxConfig['transition'] })}
-            className="rounded-md border border-white/10 bg-[#18202C] px-2.5 py-1 text-[11px] text-slate-100 focus:border-[#E5484D] focus:outline-none"
-          >
-            {TRANSITION_OPTIONS.map((t) => (
-              <option key={t.id} value={t.id}>
-                Cut: {t.label}
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onApplyExportPreset && (
+              <select
+                aria-label="Export quick preset"
+                data-testid="movie-panel-export-preset-select"
+                value={resolveExportQuickPresetId(renderQuality, cinematicFx)}
+                onChange={(e) => onApplyExportPreset(e.target.value as ExportQuickPresetId)}
+                className="rounded-md border border-blue-500/40 bg-[#142038] px-2.5 py-1 text-[11px] font-medium text-blue-100 focus:border-blue-400 focus:outline-none"
+              >
+                {EXPORT_QUICK_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    Preset: {preset.label}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
+              aria-label="Scene transition style"
+              value={cinematicFx.transition}
+              onChange={(e) => onUpdateCinematicFx({ transition: e.target.value as CinematicFxConfig['transition'] })}
+              className="rounded-md border border-white/10 bg-[#18202C] px-2.5 py-1 text-[11px] text-slate-100 focus:border-[#E5484D] focus:outline-none"
+            >
+              {TRANSITION_OPTIONS.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Cut: {t.label}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">

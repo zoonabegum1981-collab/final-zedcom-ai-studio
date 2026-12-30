@@ -9,12 +9,42 @@ export type SoundtrackMoodId =
   | 'bollywood_warm'
   | 'inspiring_doc'
   | 'lofi_chill'
-  | 'epic_action';
+  | 'epic_action'
+  | 'kashmiri_valley'
+  | 'horror_dread'
+  | 'kids_wonder'
+  | 'suspense_noir'
+  | 'emotional_drama'
+  | 'high_octane_fight'
+  | 'finance_corporate'
+  | 'lifestyle_sunny'
+  | 'synthwave_scifi'
+  | 'romantic_sunset'
+  | 'calm_meditation'
+  | 'viral_phonk_energy';
+
+export type SoundtrackCategory =
+  | 'cinematic'
+  | 'upbeat'
+  | 'calm'
+  | 'cultural_kids'
+  | 'dark_suspense';
+
+export const SOUNDTRACK_CATEGORIES: Array<{ id: 'all' | SoundtrackCategory; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'cinematic', label: 'Cinematic' },
+  { id: 'upbeat', label: 'Upbeat' },
+  { id: 'calm', label: 'Calm' },
+  { id: 'cultural_kids', label: 'Cultural & Kids' },
+  { id: 'dark_suspense', label: 'Dark & Suspense' },
+];
 
 export interface SoundtrackMoodPreset {
   id: SoundtrackMoodId;
   label: string;
   description: string;
+  category: SoundtrackCategory;
+  accentColor: string;
   defaultBpm: number;
   chords: number[][];
   bassScale: number[];
@@ -31,6 +61,8 @@ export const SOUNDTRACK_MOODS: SoundtrackMoodPreset[] = [
     id: 'cinematic_thriller',
     label: 'Cinematic Thriller',
     description: 'Deep pulsing bass, tense minor pads, and crisp subtle hits',
+    category: 'dark_suspense',
+    accentColor: '#E5484D',
     defaultBpm: 92,
     chords: [
       [50, 53, 57, 62],
@@ -50,6 +82,8 @@ export const SOUNDTRACK_MOODS: SoundtrackMoodPreset[] = [
     id: 'tech_pulse',
     label: 'Tech Pulse',
     description: 'Modern electronic underscore ideal for AI news & Shorts hooks',
+    category: 'upbeat',
+    accentColor: '#3B82F6',
     defaultBpm: 118,
     chords: [
       [48, 55, 60, 63],
@@ -69,6 +103,8 @@ export const SOUNDTRACK_MOODS: SoundtrackMoodPreset[] = [
     id: 'bollywood_warm',
     label: 'Bollywood Warm',
     description: 'Lifting emotional strings & gentle rhythmic shimmer',
+    category: 'cultural_kids',
+    accentColor: '#F59E0B',
     defaultBpm: 98,
     chords: [
       [52, 56, 59, 64],
@@ -88,6 +124,8 @@ export const SOUNDTRACK_MOODS: SoundtrackMoodPreset[] = [
     id: 'inspiring_doc',
     label: 'Inspiring Documentary',
     description: 'Spacious hopeful chords for storytelling and explainers',
+    category: 'cinematic',
+    accentColor: '#10B981',
     defaultBpm: 84,
     chords: [
       [48, 52, 55, 60],
@@ -107,6 +145,8 @@ export const SOUNDTRACK_MOODS: SoundtrackMoodPreset[] = [
     id: 'lofi_chill',
     label: 'Lo-Fi Chill Bed',
     description: 'Soft dusty Rhodes-style chords that sit quietly behind voiceover',
+    category: 'calm',
+    accentColor: '#8B5CF6',
     defaultBpm: 76,
     chords: [
       [53, 57, 60, 64],
@@ -126,6 +166,8 @@ export const SOUNDTRACK_MOODS: SoundtrackMoodPreset[] = [
     id: 'epic_action',
     label: 'Epic Action Trailer',
     description: 'Driving low brass-style swell and energetic rhythmic pulse',
+    category: 'cinematic',
+    accentColor: '#F97316',
     defaultBpm: 128,
     chords: [
       [45, 52, 57, 60],
@@ -140,6 +182,258 @@ export const SOUNDTRACK_MOODS: SoundtrackMoodPreset[] = [
     hasKick: true,
     hasHat: true,
     arpDensity: 4,
+  },
+  {
+    id: 'kashmiri_valley',
+    label: 'Kashmiri Valley Strings',
+    description: 'Serene modal drone and delicate plucked notes inspired by valley folk',
+    category: 'cultural_kids',
+    accentColor: '#2DD4BF',
+    defaultBpm: 78,
+    chords: [
+      [50, 57, 62, 65],
+      [48, 55, 60, 62],
+      [46, 53, 58, 62],
+      [50, 55, 57, 62],
+    ],
+    bassScale: [38, 36, 34, 38],
+    padType: 'triangle',
+    arpType: 'sine',
+    filterCutoff: 1080,
+    hasKick: false,
+    hasHat: false,
+    arpDensity: 2,
+  },
+  {
+    id: 'horror_dread',
+    label: 'Dark Horror & Dread',
+    description: 'Eerie low drones and dissonant suspense textures for spooky tales',
+    category: 'dark_suspense',
+    accentColor: '#DC2626',
+    defaultBpm: 72,
+    chords: [
+      [45, 48, 51, 56],
+      [44, 47, 50, 55],
+      [42, 45, 48, 53],
+      [43, 46, 50, 54],
+    ],
+    bassScale: [33, 32, 30, 31],
+    padType: 'sawtooth',
+    arpType: 'sine',
+    filterCutoff: 520,
+    hasKick: false,
+    hasHat: false,
+    arpDensity: 1,
+  },
+  {
+    id: 'kids_wonder',
+    label: 'Kids Story Playful',
+    description: 'Bright whimsical bell chords and bouncy rhythm for animated stories',
+    category: 'cultural_kids',
+    accentColor: '#FACC15',
+    defaultBpm: 112,
+    chords: [
+      [60, 64, 67, 72],
+      [57, 60, 64, 69],
+      [53, 57, 60, 65],
+      [55, 59, 62, 67],
+    ],
+    bassScale: [48, 45, 41, 43],
+    padType: 'triangle',
+    arpType: 'sine',
+    filterCutoff: 1850,
+    hasKick: true,
+    hasHat: true,
+    arpDensity: 2,
+  },
+  {
+    id: 'suspense_noir',
+    label: 'Suspense Mystery Noir',
+    description: 'Shadowy detective bassline and moody muted arpeggios',
+    category: 'dark_suspense',
+    accentColor: '#94A3B8',
+    defaultBpm: 88,
+    chords: [
+      [48, 51, 55, 59],
+      [46, 49, 53, 56],
+      [44, 48, 51, 55],
+      [43, 47, 50, 54],
+    ],
+    bassScale: [36, 34, 32, 31],
+    padType: 'triangle',
+    arpType: 'triangle',
+    filterCutoff: 640,
+    hasKick: true,
+    hasHat: false,
+    arpDensity: 2,
+  },
+  {
+    id: 'emotional_drama',
+    label: 'Emotional Drama Score',
+    description: 'Tender slow-swelling chords designed for heartfelt storytelling',
+    category: 'cinematic',
+    accentColor: '#EC4899',
+    defaultBpm: 74,
+    chords: [
+      [52, 55, 59, 64],
+      [48, 52, 55, 60],
+      [43, 47, 50, 55],
+      [45, 48, 52, 57],
+    ],
+    bassScale: [40, 36, 31, 33],
+    padType: 'sine',
+    arpType: 'sine',
+    filterCutoff: 880,
+    hasKick: false,
+    hasHat: false,
+    arpDensity: 1,
+  },
+  {
+    id: 'high_octane_fight',
+    label: 'Action Fight & Impact',
+    description: 'Fast pounding sub kick and gritty driving pulse for combat scenes',
+    category: 'upbeat',
+    accentColor: '#EF4444',
+    defaultBpm: 136,
+    chords: [
+      [40, 47, 52, 55],
+      [43, 50, 55, 58],
+      [38, 45, 50, 53],
+      [41, 48, 53, 57],
+    ],
+    bassScale: [28, 31, 26, 29],
+    padType: 'sawtooth',
+    arpType: 'sawtooth',
+    filterCutoff: 1300,
+    hasKick: true,
+    hasHat: true,
+    arpDensity: 4,
+  },
+  {
+    id: 'finance_corporate',
+    label: 'Finance & Business Pulse',
+    description: 'Clean confident modern bed for money tips, news, and explainers',
+    category: 'upbeat',
+    accentColor: '#0EA5E9',
+    defaultBpm: 110,
+    chords: [
+      [50, 54, 57, 62],
+      [47, 50, 54, 59],
+      [43, 47, 50, 55],
+      [45, 49, 52, 57],
+    ],
+    bassScale: [38, 35, 31, 33],
+    padType: 'triangle',
+    arpType: 'sine',
+    filterCutoff: 1350,
+    hasKick: true,
+    hasHat: true,
+    arpDensity: 2,
+  },
+  {
+    id: 'lifestyle_sunny',
+    label: 'Lifestyle & Travel Indie',
+    description: 'Warm breezy upbeat groove perfect for vlogs and daily reels',
+    category: 'upbeat',
+    accentColor: '#FB923C',
+    defaultBpm: 106,
+    chords: [
+      [55, 59, 62, 67],
+      [52, 55, 59, 64],
+      [48, 52, 55, 60],
+      [50, 54, 57, 62],
+    ],
+    bassScale: [43, 40, 36, 38],
+    padType: 'triangle',
+    arpType: 'triangle',
+    filterCutoff: 1600,
+    hasKick: true,
+    hasHat: true,
+    arpDensity: 2,
+  },
+  {
+    id: 'synthwave_scifi',
+    label: 'Sci-Fi Retro Synthwave',
+    description: 'Lush neon analog pads and glowing retro-futuristic arpeggios',
+    category: 'cinematic',
+    accentColor: '#C084FC',
+    defaultBpm: 104,
+    chords: [
+      [45, 52, 57, 64],
+      [41, 48, 53, 60],
+      [43, 50, 55, 62],
+      [40, 47, 52, 59],
+    ],
+    bassScale: [33, 29, 31, 28],
+    padType: 'sawtooth',
+    arpType: 'triangle',
+    filterCutoff: 1280,
+    hasKick: true,
+    hasHat: true,
+    arpDensity: 3,
+  },
+  {
+    id: 'romantic_sunset',
+    label: 'Soft Romantic Sunset',
+    description: 'Silky dreamy seventh chords for warm emotional moments',
+    category: 'calm',
+    accentColor: '#F472B6',
+    defaultBpm: 82,
+    chords: [
+      [53, 57, 60, 64],
+      [50, 53, 57, 62],
+      [46, 50, 53, 58],
+      [48, 52, 55, 60],
+    ],
+    bassScale: [41, 38, 34, 36],
+    padType: 'sine',
+    arpType: 'sine',
+    filterCutoff: 960,
+    hasKick: false,
+    hasHat: false,
+    arpDensity: 2,
+  },
+  {
+    id: 'calm_meditation',
+    label: 'Peaceful Meditation Pad',
+    description: 'Weightless soothing harmonic bed that never competes with speech',
+    category: 'calm',
+    accentColor: '#34D399',
+    defaultBpm: 66,
+    chords: [
+      [48, 55, 60, 64],
+      [45, 52, 57, 60],
+      [43, 50, 55, 59],
+      [41, 48, 53, 57],
+    ],
+    bassScale: [36, 33, 31, 29],
+    padType: 'sine',
+    arpType: 'sine',
+    filterCutoff: 620,
+    hasKick: false,
+    hasHat: false,
+    arpDensity: 1,
+  },
+  {
+    id: 'viral_phonk_energy',
+    label: 'Viral Shorts Energy Beat',
+    description: 'High-retention punchy beat crafted for fast hooks and edits',
+    category: 'upbeat',
+    accentColor: '#A855F7',
+    defaultBpm: 132,
+    chords: [
+      [43, 46, 50, 55],
+      [41, 44, 48, 53],
+      [43, 46, 50, 55],
+      [39, 43, 46, 51],
+    ],
+    bassScale: [31, 29, 31, 27],
+    padType: 'sawtooth',
+    arpType: 'triangle',
+    filterCutoff: 1180,
+    hasKick: true,
+    hasHat: true,
+    arpDensity: 3,
   },
 ];
 
@@ -168,13 +462,49 @@ export function pickSoundtrackMoodForMovie(
     corpus += ` ${(sc.title || '').toLowerCase()} ${(sc.dialogue || '').toLowerCase()}`;
   }
 
-  if (/(horror|mystery|secret|twist|thriller|dark|chase|danger|रहस्य|खतरा|डर|अंधेरा|चोरी)/.test(corpus)) {
+  if (/(kashmir|koshur|srinagar|dal lake|valley|कश्मीर|کشمیر|کشمیری|سری نگر)/.test(corpus)) {
+    return 'kashmiri_valley';
+  }
+  if (/(horror|ghost|haunted|scary|creep|demon|भूत|डर|خوف|بھوت)/.test(corpus)) {
+    return 'horror_dread';
+  }
+  if (/(kids|cartoon|fairy|toy|magic|animal|children|बच्चों|कहानी|بچوں)/.test(corpus)) {
+    return 'kids_wonder';
+  }
+  if (/(fight|combat|brawl|punch|battle|warrior|लड़ाई|जंग|لڑائی)/.test(corpus)) {
+    return 'high_octane_fight';
+  }
+  if (/(mystery|detective|clue|secret|spy|noir|suspense|रहस्य|सस्पेंस|راز)/.test(corpus)) {
+    return 'suspense_noir';
+  }
+  if (/(thriller|twist|dark|chase|danger|खतरा|अंधेरा|चोरी)/.test(corpus)) {
     return 'cinematic_thriller';
   }
-  if (/(action|fight|battle|hero|mission|escape|race|epic|जंग|दौड़|मिशन|हीरो)/.test(corpus)) {
+  if (/(finance|money|stock|invest|crypto|budget|business|paisa|पैसा|निवेश)/.test(corpus)) {
+    return 'finance_corporate';
+  }
+  if (/(travel|vlog|lifestyle|cafe|morning|fashion|food|beach|lifestyle)/.test(corpus)) {
+    return 'lifestyle_sunny';
+  }
+  if (/(sci-fi|scifi|cyber|neon|space|galaxy|future|synth|रोबोट|भविष्य)/.test(corpus)) {
+    return 'synthwave_scifi';
+  }
+  if (/(love|romance|heart|sunset|wedding|प्यार|इश्क़|محبت)/.test(corpus)) {
+    return 'romantic_sunset';
+  }
+  if (/(peace|calm|meditation|relax|yoga|zen|sleep|शांति|سکو)/.test(corpus)) {
+    return 'calm_meditation';
+  }
+  if (/(cry|sad|loss|emotional|tears|family|drama|भावुक|दर्द)/.test(corpus)) {
+    return 'emotional_drama';
+  }
+  if (/(action|hero|mission|escape|race|epic|मिशन|हीरो)/.test(corpus)) {
     return 'epic_action';
   }
-  if (/(ai|tech|gadget|app|future|robot|space|neon|cyber|phone|कोड|टेक|रोबोट|भविष्य)/.test(corpus)) {
+  if (/(viral|trending|challenge|hook|fast|energy|beats)/.test(corpus)) {
+    return 'viral_phonk_energy';
+  }
+  if (/(ai|tech|gadget|app|phone|code|laptop|कोड|टेक)/.test(corpus)) {
     return counts.dramatic >= counts.excited ? 'cinematic_thriller' : 'tech_pulse';
   }
   if (counts.dramatic >= 2 && counts.dramatic >= counts.warm) {

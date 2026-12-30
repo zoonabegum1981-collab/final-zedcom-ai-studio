@@ -39,12 +39,17 @@ import {
   saveCustomAvatars,
   type SavedCustomAvatar,
 } from '../utils/imageToCharacter';
-import { triggerLiveSoundboardSfx } from '../utils/audioLibrary';
+import { AUDIO_LIBRARY_ITEMS, renderLibraryAudioWav, triggerLiveSoundboardSfx } from '../utils/audioLibrary';
 import {
   extractRigOverrideFromAvatar,
   resolveCharacterAvatarConfig,
 } from '../data/avatarRigs';
-import { DEFAULT_CINEMATIC_FX } from '../data/cinematicFx';
+import {
+  DEFAULT_CINEMATIC_FX,
+  EXPORT_QUICK_PRESETS,
+  resolveExportQuickPresetId,
+  type ExportQuickPresetId,
+} from '../data/cinematicFx';
 import {
   findPreferredSpeechVoice,
   getLanguageMeta,
@@ -97,8 +102,10 @@ import {
   clampVoicePitch,
   clampVoiceSpeed,
   createPitchShifterNode,
+  DEFAULT_VOICE_TONE,
   formatVoicePitchLabel,
   formatVoiceSpeedLabel,
+  isNaturalVoiceTone,
   resolveCharacterVoiceTone,
   VOICE_PITCH_MAX,
   VOICE_PITCH_MIN,
@@ -108,6 +115,7 @@ import {
 } from '../utils/voiceTone';
 import type {
   AudioMixConfig,
+  AudioMixMode,
   AudioMixTrackId,
   AvatarConfig,
   AvatarId,
@@ -333,16 +341,13 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   );
 
   const avatarGenreCounts = useMemo(() => {
-    const counts: Record<AvatarGenreFilter, number> = {
-      all: AVATAR_PRESETS.length,
-      tech: 0,
-      finance: 0,
-      lifestyle: 0,
-      'sci-fi': 0,
-    };
+    const counts = Object.fromEntries(
+      AVATAR_GENRE_OPTIONS.map((opt) => [opt.id, 0])
+    ) as Record<AvatarGenreFilter, number>;
+    counts.all = AVATAR_PRESETS.length;
     for (const preset of AVATAR_PRESETS) {
       for (const genre of preset.genres) {
-        counts[genre] += 1;
+        counts[genre] = (counts[genre] || 0) + 1;
       }
     }
     return counts;
@@ -469,10 +474,14 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   const customUploadUrlRef = useRef<string | null>(null);
   const lastSoundtrackUrlRef = useRef<string | null>(soundtrackUrl);
   const [autoMovieAudio, setAutoMovieAudio] = useState(true);
+  const [autoShuffleOffset, setAutoShuffleOffset] = useState(0);
+  const [previewingTrackId, setPreviewingTrackId] = useState<AudioMixTrackId | null>(null);
+  const previewTrackAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const language: ContentLanguage = activeReel.language || activeReel.avatar.language || 'hi-IN';
   const langMeta = getLanguageMeta(language);
   const deliveryMode: DeliveryMode = activeReel.deliveryMode || 'talk';
+  const naturalVoiceEnabled = activeReel.avatar.naturalVoice !== false;
   const rawMovieScenes = activeReel.movieScenes || [];
   const effectiveScript = useMemo(
     () => ensureMandatoryOutro(activeReel.script),
@@ -494,6 +503,11 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     () => ({ ...DEFAULT_AUDIO_MIX, ...(activeReel.audioMix || {}) }),
     [activeReel.audioMix]
   );
+  const autoModeEnabled = useMemo(() => {
+    if (audioMix.mode === 'auto') return true;
+    if (audioMix.mode === 'manual') return false;
+    return autoMovieAudio && audioMix.trackId === 'none';
+  }, [audioMix.mode, audioMix.trackId, autoMovieAudio]);
 
   // Clean up generated object URLs, pitch shifter, and live fallback audio on unmount
   useEffect(() => {
@@ -502,6 +516,8 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       cancelSpeechSynthesis();
       stopLiveAmbientBed();
       liveBedActiveRef.current = false;
+      previewTrackAudioRef.current?.pause();
+      previewTrackAudioRef.current = null;
       analyserRef.current?.pitchShifter.dispose();
       Object.values(synthCacheRef.current).forEach((u) => URL.revokeObjectURL(u));
       wavBlobCacheRef.current.forEach((u) => URL.revokeObjectURL(u));
@@ -523,6 +539,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         ...activeReel,
         audioMix: {
           ...audioMix,
+          mode: 'manual',
           trackId: 'custom',
           customLabel: soundtrackLabel || 'Free Media Lab Track',
           muted: false,
@@ -534,37 +551,72 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   }, [soundtrackUrl, soundtrackLabel]);
 
   const autoSelectedMoodId = useMemo<SoundtrackMoodId | null>(() => {
-    if (!isMovieActive || !autoMovieAudio || audioMix.trackId !== 'none') return null;
-    return pickSoundtrackMoodForMovie(movieScenes, activeReel.niche);
-  }, [isMovieActive, autoMovieAudio, audioMix.trackId, movieScenes, activeReel.niche]);
+    if (!autoModeEnabled) return null;
+    const baseMood = pickSoundtrackMoodForMovie(
+      movieScenes.length > 0
+        ? movieScenes
+        : [{ mood: 'confident', title: activeReel.title, dialogue: effectiveScript }],
+      `${activeReel.niche} ${activeReel.title} ${activeReel.hook}`
+    );
+    if (autoShuffleOffset === 0) return baseMood;
+    const baseIdx = Math.max(0, SOUNDTRACK_MOODS.findIndex((m) => m.id === baseMood));
+    return SOUNDTRACK_MOODS[(baseIdx + autoShuffleOffset) % SOUNDTRACK_MOODS.length].id;
+  }, [autoModeEnabled, movieScenes, activeReel.niche, activeReel.title, activeReel.hook, effectiveScript, autoShuffleOffset]);
+
+  const activeTrackIdForPlayback: AudioMixTrackId | null = useMemo(() => {
+    if (autoModeEnabled) return autoSelectedMoodId;
+    if (audioMix.trackId === 'none') return null;
+    return audioMix.trackId;
+  }, [autoModeEnabled, autoSelectedMoodId, audioMix.trackId]);
 
   const effectiveBgMusicUrl = useMemo(() => {
-    if (audioMix.trackId === 'custom') return customUploadUrl || soundtrackUrl || null;
-    const targetMoodId = audioMix.trackId !== 'none' ? audioMix.trackId : autoSelectedMoodId;
-    if (!targetMoodId) return null;
-    const preset = SOUNDTRACK_MOODS.find((m) => m.id === targetMoodId);
+    if (!activeTrackIdForPlayback) return null;
+    if (activeTrackIdForPlayback === 'custom') return customUploadUrl || soundtrackUrl || null;
+    if (activeTrackIdForPlayback.startsWith('amb_')) {
+      return synthTrackCache[activeTrackIdForPlayback] || null;
+    }
+    const preset = SOUNDTRACK_MOODS.find((m) => m.id === activeTrackIdForPlayback);
     if (!preset) return null;
-    const bpm = audioMix.trackId !== 'none' ? (audioMix.bpmOverride ?? preset.defaultBpm) : preset.defaultBpm;
+    const bpm = autoModeEnabled ? preset.defaultBpm : (audioMix.bpmOverride ?? preset.defaultBpm);
     return synthTrackCache[`${preset.id}_${bpm}`] || null;
-  }, [audioMix.trackId, audioMix.bpmOverride, autoSelectedMoodId, customUploadUrl, soundtrackUrl, synthTrackCache]);
+  }, [activeTrackIdForPlayback, autoModeEnabled, audioMix.bpmOverride, customUploadUrl, soundtrackUrl, synthTrackCache]);
 
-  // Auto-render preset or mood-matched movie soundtrack seamlessly in the background
+  // Auto-render preset, ambient bed, or mood-matched reel/movie soundtrack seamlessly in the background
   useEffect(() => {
-    if (audioMix.trackId === 'custom') return;
-    const targetMoodId = audioMix.trackId !== 'none' ? audioMix.trackId : autoSelectedMoodId;
-    if (!targetMoodId) return;
-    const preset = SOUNDTRACK_MOODS.find((m) => m.id === targetMoodId);
+    if (!activeTrackIdForPlayback || activeTrackIdForPlayback === 'custom') return;
+    let cancelled = false;
+    if (activeTrackIdForPlayback.startsWith('amb_')) {
+      const key = activeTrackIdForPlayback;
+      if (synthCacheRef.current[key]) return;
+      setSynthesizingMusic(true);
+      renderLibraryAudioWav(key, 24)
+        .then((rendered) => {
+          if (cancelled) {
+            URL.revokeObjectURL(rendered.url);
+            return;
+          }
+          synthCacheRef.current[key] = rendered.url;
+          setSynthTrackCache((prev) => ({ ...prev, [key]: rendered.url }));
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setSynthesizingMusic(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    const preset = SOUNDTRACK_MOODS.find((m) => m.id === activeTrackIdForPlayback);
     if (!preset) return;
     const bpm = Math.max(
       64,
       Math.min(
         148,
-        Math.round(audioMix.trackId !== 'none' ? (audioMix.bpmOverride ?? preset.defaultBpm) : preset.defaultBpm)
+        Math.round(autoModeEnabled ? preset.defaultBpm : (audioMix.bpmOverride ?? preset.defaultBpm))
       )
     );
     const key = `${preset.id}_${bpm}`;
     if (synthCacheRef.current[key]) return;
-    let cancelled = false;
     setSynthesizingMusic(true);
     renderProceduralSoundtrack({ mood: preset.id, durationSec: 24, bpm, intensity: 0.72 })
       .then((rendered) => {
@@ -582,7 +634,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     return () => {
       cancelled = true;
     };
-  }, [audioMix.trackId, audioMix.bpmOverride, autoSelectedMoodId]);
+  }, [activeTrackIdForPlayback, autoModeEnabled, audioMix.bpmOverride]);
 
   const baseDurationSec = useMemo(
     () => Math.max(activeReel.durationSec || 0, estimateScriptDurationSec(effectiveScript, language) || 12),
@@ -601,7 +653,10 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
 
   // Helper to immediately launch audio/TTS for a specific movie scene (zero React round-trip delay)
   const playSceneAudioImmediate = (sc: MovieScene, seekSec = 0) => {
-    const tone = resolveCharacterVoiceTone(activeAvatarRef.current, sc.characterId);
+    const tone =
+      activeAvatarRef.current.naturalVoice !== false
+        ? { ...DEFAULT_VOICE_TONE }
+        : resolveCharacterVoiceTone(activeAvatarRef.current, sc.characterId);
     const muted = Boolean(audioMix.muted);
     const voiceVol = Math.max(0, Math.min(1, muted ? 0 : audioMix.voiceVolume));
 
@@ -879,9 +934,9 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   // with an instant Web Audio ambient pad fallback if the WAV track is still rendering or blocked.
   useEffect(() => {
     const el = bgMusicRef.current;
-    const hasAutoTrack = Boolean(autoSelectedMoodId && autoMovieAudio);
+    const hasAutoTrack = Boolean(autoModeEnabled && autoSelectedMoodId);
     const wantsMusic = Boolean(
-      isPlaying && !exporting && !audioMix.muted && (audioMix.trackId !== 'none' || hasAutoTrack)
+      isPlaying && !exporting && !audioMix.muted && (activeTrackIdForPlayback || hasAutoTrack)
     );
 
     if (!wantsMusic) {
@@ -898,10 +953,14 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     const isVoiceActive = Boolean(
       (activeAudioBase64 && audioRef.current && !audioRef.current.paused) || ttsSpeaking
     );
-    const effectiveMix =
-      audioMix.trackId === 'none' && hasAutoTrack
-        ? { ...audioMix, musicVolume: Math.min(0.28, audioMix.musicVolume || 0.24), autoDuck: true }
-        : audioMix;
+    const effectiveMix: AudioMixConfig = hasAutoTrack
+      ? {
+          ...audioMix,
+          trackId: autoSelectedMoodId || 'inspiring_doc',
+          musicVolume: Math.min(0.28, audioMix.musicVolume || 0.24),
+          autoDuck: true,
+        }
+      : audioMix;
     const targetVol = computeMusicGainAtTime(effectiveMix, currentTime, durationSec, isVoiceActive);
 
     if (el && effectiveBgMusicUrl) {
@@ -944,8 +1003,9 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     exporting,
     effectiveBgMusicUrl,
     audioMix,
+    autoModeEnabled,
     autoSelectedMoodId,
-    autoMovieAudio,
+    activeTrackIdForPlayback,
     currentTime,
     durationSec,
     activeAudioBase64,
@@ -955,13 +1015,16 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   const activeSpeakingCharacterId: AvatarId = activeMovieInfo
     ? activeMovieInfo.scene.characterId
     : activeReel.avatar.id;
-  const activePlaybackVoiceTone = useMemo(
-    () => resolveCharacterVoiceTone(activeReel.avatar, activeSpeakingCharacterId),
-    [activeReel.avatar, activeSpeakingCharacterId]
-  );
+  const activePlaybackVoiceTone = useMemo(() => {
+    if (naturalVoiceEnabled) return { ...DEFAULT_VOICE_TONE };
+    return resolveCharacterVoiceTone(activeReel.avatar, activeSpeakingCharacterId);
+  }, [naturalVoiceEnabled, activeReel.avatar, activeSpeakingCharacterId]);
   const selectedToneProfile = useMemo(
-    () => resolveCharacterVoiceTone(activeReel.avatar, selectedToneCharacterId),
-    [activeReel.avatar, selectedToneCharacterId]
+    () =>
+      naturalVoiceEnabled
+        ? { ...DEFAULT_VOICE_TONE }
+        : resolveCharacterVoiceTone(activeReel.avatar, selectedToneCharacterId),
+    [naturalVoiceEnabled, activeReel.avatar, selectedToneCharacterId]
   );
 
   // Keep voiceover element volume, mute, pitch-preserving speed & real-time pitch shifter synchronized
@@ -988,12 +1051,33 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       ...(activeReel.avatar.characterVoiceTones || {}),
       [characterId]: next,
     };
+    const isNatural = isNaturalVoiceTone(next);
     updateAvatar({
+      naturalVoice: isNatural ? activeReel.avatar.naturalVoice : false,
       characterVoiceTones: nextMap,
       ...(characterId === activeReel.avatar.id
         ? { voicePitch: next.pitch, voiceSpeed: next.speed }
         : {}),
     });
+  };
+
+  const handleSetNaturalVoice = (enabled: boolean) => {
+    if (enabled) {
+      const nextMap: Partial<Record<AvatarId, VoiceToneSettings>> = {
+        ...(activeReel.avatar.characterVoiceTones || {}),
+        [selectedToneCharacterId]: { ...DEFAULT_VOICE_TONE },
+      };
+      updateAvatar({
+        naturalVoice: true,
+        voicePitch: 1.0,
+        voiceSpeed: 1.0,
+        characterVoiceTones: nextMap,
+      });
+      onNotify('Natural voice tone locked (1.0× natural pitch & speed).', 'success');
+    } else {
+      updateAvatar({ naturalVoice: false });
+      onNotify('Custom pitch & speed unlocked for this reel.', 'info');
+    }
   };
 
   const handlePreviewVoiceTone = (characterId: AvatarId) => {
@@ -1003,7 +1087,9 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     }
     unlockLiveSfxAudio();
     const preset = AVATAR_PRESETS.find((p) => p.id === characterId);
-    const tone = resolveCharacterVoiceTone(activeReel.avatar, characterId);
+    const tone = naturalVoiceEnabled
+      ? { ...DEFAULT_VOICE_TONE }
+      : resolveCharacterVoiceTone(activeReel.avatar, characterId);
     const charName = preset?.name || 'Character';
     const sampleText = langMeta.sampleLine(charName);
     cancelSpeechSynthesis();
@@ -1058,26 +1144,114 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     }
   };
 
+  const ensureAmbientTrack = async (ambientId: string) => {
+    if (synthCacheRef.current[ambientId]) return synthCacheRef.current[ambientId];
+    const item = AUDIO_LIBRARY_ITEMS.find((entry) => entry.id === ambientId);
+    if (!item) return null;
+    setSynthesizingMusic(true);
+    try {
+      const rendered = await renderLibraryAudioWav(ambientId, 24);
+      synthCacheRef.current[ambientId] = rendered.url;
+      setSynthTrackCache((prev) => ({ ...prev, [ambientId]: rendered.url }));
+      onNotify(`Ready: ${item.title} added to your reel timeline.`, 'success');
+      return rendered.url;
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not render ambient track.', 'error');
+      return null;
+    } finally {
+      setSynthesizingMusic(false);
+    }
+  };
+
+  const handleChangeMusicMode = (mode: AudioMixMode) => {
+    if (mode === 'auto') {
+      setAutoMovieAudio(true);
+      updateAudioMix({ mode: 'auto', muted: false });
+      onNotify('Automatic background music enabled — matched to your reel.', 'info');
+    } else {
+      const nextTrack =
+        audioMix.trackId === 'none'
+          ? (autoSelectedMoodId || 'inspiring_doc')
+          : audioMix.trackId;
+      updateAudioMix({ mode: 'manual', trackId: nextTrack, muted: false });
+      if (nextTrack.startsWith('amb_')) {
+        void ensureAmbientTrack(nextTrack);
+      } else if (nextTrack !== 'custom') {
+        const preset = SOUNDTRACK_MOODS.find((m) => m.id === nextTrack);
+        if (preset) void ensureSynthTrack(preset.id, audioMix.bpmOverride ?? preset.defaultBpm);
+      }
+    }
+  };
+
+  const handleShuffleAutoTrack = () => {
+    setAutoShuffleOffset((prev) => (prev + 1) % SOUNDTRACK_MOODS.length);
+  };
+
+  const handlePreviewMixTrack = async (trackId: AudioMixTrackId) => {
+    if (previewingTrackId === trackId) {
+      previewTrackAudioRef.current?.pause();
+      previewTrackAudioRef.current = null;
+      setPreviewingTrackId(null);
+      return;
+    }
+    previewTrackAudioRef.current?.pause();
+    previewTrackAudioRef.current = null;
+    let url: string | null = null;
+    if (trackId.startsWith('amb_')) {
+      url = (await ensureAmbientTrack(trackId)) ?? null;
+    } else if (trackId !== 'none' && trackId !== 'custom') {
+      const preset = SOUNDTRACK_MOODS.find((m) => m.id === trackId);
+      if (preset) {
+        url = (await ensureSynthTrack(preset.id, preset.defaultBpm)) ?? null;
+      }
+    }
+    if (!url) return;
+    const audio = new Audio(url);
+    audio.volume = Math.max(0.25, Math.min(0.65, audioMix.musicVolume || 0.35));
+    audio.onended = () => {
+      setPreviewingTrackId(null);
+      previewTrackAudioRef.current = null;
+    };
+    previewTrackAudioRef.current = audio;
+    setPreviewingTrackId(trackId);
+    audio.play().catch(() => {
+      setPreviewingTrackId(null);
+      previewTrackAudioRef.current = null;
+    });
+  };
+
   const handleSelectMixTrack = async (trackId: AudioMixTrackId) => {
+    previewTrackAudioRef.current?.pause();
+    previewTrackAudioRef.current = null;
+    setPreviewingTrackId(null);
     if (trackId === 'none') {
-      updateAudioMix({ trackId: 'none' });
+      updateAudioMix({ mode: 'manual', trackId: 'none' });
       return;
     }
     if (trackId === 'custom') {
       updateAudioMix({
+        mode: 'manual',
         trackId: 'custom',
         customLabel: audioMix.customLabel || soundtrackLabel || 'Custom Audio Track',
         muted: false,
       });
       return;
     }
+    if (trackId.startsWith('amb_')) {
+      updateAudioMix({ mode: 'manual', trackId, muted: false });
+      await ensureAmbientTrack(trackId);
+      return;
+    }
     const preset = SOUNDTRACK_MOODS.find((m) => m.id === trackId);
     updateAudioMix({
+      mode: 'manual',
       trackId,
       bpmOverride: preset?.defaultBpm,
       muted: false,
     });
-    await ensureSynthTrack(trackId, preset?.defaultBpm);
+    if (preset) {
+      await ensureSynthTrack(preset.id, preset.defaultBpm);
+    }
   };
 
   const handleUploadLocalMusic = (file: File) => {
@@ -1093,6 +1267,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     setCustomUploadUrl(url);
     const cleanName = file.name.replace(/\.[^.]+$/, '').slice(0, 42);
     updateAudioMix({
+      mode: 'manual',
       trackId: 'custom',
       customLabel: cleanName,
       muted: false,
@@ -1277,6 +1452,11 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       return;
     }
 
+    // Stop any library track preview so it doesn't overlap with reel playback
+    previewTrackAudioRef.current?.pause();
+    previewTrackAudioRef.current = null;
+    setPreviewingTrackId(null);
+
     // Unlock Web Audio SFX + speech synthesis synchronously inside the user click gesture
     unlockLiveSfxAudio();
     if ('speechSynthesis' in window) {
@@ -1293,16 +1473,20 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     setAudioMutedNotice(Boolean(audioMix.muted));
 
     // Unlock & start background soundtrack directly inside the user gesture so browsers never block it
-    const hasAutoTrack = Boolean(autoSelectedMoodId && autoMovieAudio);
-    const wantsMusic = !audioMix.muted && (audioMix.trackId !== 'none' || hasAutoTrack);
+    const hasAutoTrack = Boolean(autoModeEnabled && autoSelectedMoodId);
+    const wantsMusic = !audioMix.muted && (Boolean(activeTrackIdForPlayback) || hasAutoTrack);
     if (wantsMusic) {
       const bgEl = bgMusicRef.current;
       if (bgEl && effectiveBgMusicUrl) {
         bgEl.muted = false;
-        const effectiveMix =
-          audioMix.trackId === 'none' && hasAutoTrack
-            ? { ...audioMix, musicVolume: Math.min(0.28, audioMix.musicVolume || 0.24), autoDuck: true }
-            : audioMix;
+        const effectiveMix: AudioMixConfig = hasAutoTrack
+          ? {
+              ...audioMix,
+              trackId: autoSelectedMoodId || 'inspiring_doc',
+              musicVolume: Math.min(0.28, audioMix.musicVolume || 0.24),
+              autoDuck: true,
+            }
+          : audioMix;
         bgEl.volume = Math.max(0, Math.min(1, computeMusicGainAtTime(effectiveMix, startTime, durationSec, false)));
         const loopDur = Number.isFinite(bgEl.duration) && bgEl.duration > 0.2 ? bgEl.duration : 24;
         try {
@@ -1333,7 +1517,9 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       activeSceneEndRef.current = startMovieInfo.endSec;
       playSceneAudioImmediate(startMovieInfo.scene, startSeekSec);
     } else if (startAudioBase64 && audioRef.current) {
-      const startTone = resolveCharacterVoiceTone(activeReel.avatar, activeReel.avatar.id);
+      const startTone = naturalVoiceEnabled
+        ? { ...DEFAULT_VOICE_TONE }
+        : resolveCharacterVoiceTone(activeReel.avatar, activeReel.avatar.id);
       const el = audioRef.current;
       el.muted = Boolean(audioMix.muted);
       el.volume = Math.max(0, Math.min(1, audioMix.muted ? 0 : audioMix.voiceVolume));
@@ -1362,7 +1548,9 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
           // Proceed with visual playback if browser blocks audio
         });
     } else if ('speechSynthesis' in window && startDialogue.trim() && !audioMix.muted) {
-      const startTone = resolveCharacterVoiceTone(activeReel.avatar, activeReel.avatar.id);
+      const startTone = naturalVoiceEnabled
+        ? { ...DEFAULT_VOICE_TONE }
+        : resolveCharacterVoiceTone(activeReel.avatar, activeReel.avatar.id);
       cancelSpeechSynthesis();
       try {
         window.speechSynthesis.resume();
@@ -1754,14 +1942,20 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     const scriptWithOutro = ensureMandatoryOutro(activeReel.script);
     setSynthesizing(true);
     try {
-      const tone = resolveCharacterVoiceTone(activeReel.avatar, activeReel.avatar.id);
+      const tone = naturalVoiceEnabled
+        ? { ...DEFAULT_VOICE_TONE }
+        : resolveCharacterVoiceTone(activeReel.avatar, activeReel.avatar.id);
+      const naturalBaseStyle =
+        deliveryMode === 'song'
+          ? activeReel.avatar.voiceStyle
+          : `${activeReel.avatar.voiceStyle}, natural human conversational tone, realistic warmth and phrasing`;
       const res = await fetch('/api/ai/voiceover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: scriptWithOutro,
           voice: activeReel.avatar.voice,
-          style: buildVoiceToneStyleHint(activeReel.avatar.voiceStyle, tone),
+          style: buildVoiceToneStyleHint(naturalBaseStyle, tone),
           language,
           deliveryMode,
         }),
@@ -1878,7 +2072,9 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     let cursor = 0;
     for (const sc of scenesToUse) {
       const dur = Math.max(0.8, sc.durationSec || 3);
-      const scTone = resolveCharacterVoiceTone(activeReel.avatar, sc.characterId);
+      const scTone = naturalVoiceEnabled
+        ? { ...DEFAULT_VOICE_TONE }
+        : resolveCharacterVoiceTone(activeReel.avatar, sc.characterId);
       if (sc.audioBase64) {
         clips.push({
           startSec: cursor,
@@ -1897,10 +2093,12 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       });
       cursor += dur;
     }
-    const baseTone = resolveCharacterVoiceTone(activeReel.avatar, activeReel.avatar.id);
-    const useAutoBg = Boolean(autoMovieAudio && scenesToUse.length > 0 && audioMix.trackId === 'none');
+    const baseTone = naturalVoiceEnabled
+      ? { ...DEFAULT_VOICE_TONE }
+      : resolveCharacterVoiceTone(activeReel.avatar, activeReel.avatar.id);
+    const useAutoBg = Boolean(autoModeEnabled && autoSelectedMoodId);
     const musicUrlToBake =
-      !audioMix.muted && (audioMix.trackId !== 'none' || useAutoBg)
+      !audioMix.muted && (Boolean(activeTrackIdForPlayback) || useAutoBg)
         ? effectiveBgMusicUrl || soundtrackUrl || null
         : null;
     return {
@@ -2440,14 +2638,16 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   const synthesizeSingleScene = async (
     scene: MovieScene
   ): Promise<{ audioBase64: string; durationSec: number }> => {
-    const scTone = resolveCharacterVoiceTone(activeReel.avatar, scene.characterId);
+    const scTone = naturalVoiceEnabled
+      ? { ...DEFAULT_VOICE_TONE }
+      : resolveCharacterVoiceTone(activeReel.avatar, scene.characterId);
     const baseStyle = `${
       scene.mood === 'dramatic'
-        ? 'Dramatic expressive narrator'
+        ? 'Natural, grounded dramatic human storyteller'
         : scene.mood === 'excited'
-          ? 'Energetic upbeat storyteller'
+          ? 'Warm, genuine upbeat human speaker'
           : activeReel.avatar.voiceStyle
-    }, normal natural speaking speed, crisp continuous delivery without long pauses`;
+    }, authentic conversational voice, natural breathing and smooth pacing without robotic pauses`;
     const res = await fetch('/api/ai/voiceover', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2661,6 +2861,27 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                 4K UHD
               </button>
             </div>
+
+            <select
+              aria-label="Quick export preset"
+              data-testid="export-preset-select"
+              value={resolveExportQuickPresetId(renderQuality, cinematicFx)}
+              onChange={(e) => {
+                const preset = EXPORT_QUICK_PRESETS.find((p) => p.id === (e.target.value as ExportQuickPresetId));
+                if (!preset) return;
+                setRenderQuality(preset.renderQuality);
+                updateCinematicFx(preset.cinematicFx);
+                onNotify(`Applied ${preset.label} export preset.`, 'success');
+              }}
+              title="Quickly apply resolution and cinematic export grading"
+              className="rounded-lg border border-blue-500/40 bg-[#111C2F] px-2 py-1.5 text-[11px] font-medium text-blue-100 hover:border-blue-400 focus:border-blue-400 focus:outline-none"
+            >
+              {EXPORT_QUICK_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
 
             {movieScenes.length > 0 && (
               <button
@@ -3041,15 +3262,21 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
 
           <TimelineAudioMixer
             audioMix={audioMix}
+            autoSelectedMoodId={autoSelectedMoodId}
+            autoModeEnabled={autoModeEnabled}
             durationSec={durationSec}
             currentTimeSec={currentTime}
             isSynthesizing={synthesizingMusic}
             isPlaying={isPlaying}
+            previewingTrackId={previewingTrackId}
             hasAttachedLabTrack={Boolean(soundtrackUrl)}
             attachedLabLabel={soundtrackLabel}
             hasCustomUpload={Boolean(customUploadUrl)}
             onChangeMix={updateAudioMix}
+            onChangeMode={handleChangeMusicMode}
+            onShuffleAutoTrack={handleShuffleAutoTrack}
             onSelectTrack={handleSelectMixTrack}
+            onPreviewTrack={handlePreviewMixTrack}
             onUploadFile={handleUploadLocalMusic}
             onApplyBpm={handleApplyMixBpm}
             onSeek={(val) => {
@@ -3586,14 +3813,33 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h4 className="text-xs font-semibold text-white">
+                      <h4 className="flex items-center gap-2 text-xs font-semibold text-white">
                         Character Voice Pitch & Speed
+                        {naturalVoiceEnabled && (
+                          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 ring-1 ring-emerald-500/30">
+                            Natural 1.0×
+                          </span>
+                        )}
                       </h4>
                       <p className="text-[11px] text-slate-400">
-                        Customize vocal tone and delivery tempo for each character individually.
+                        {naturalVoiceEnabled
+                          ? 'Locked to natural human tone (1.0×) so voices feel warm and realistic.'
+                          : 'Customize vocal tone and delivery tempo for each character individually.'}
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="natural-voice-toggle-btn"
+                        onClick={() => handleSetNaturalVoice(!naturalVoiceEnabled)}
+                        className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                          naturalVoiceEnabled
+                            ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                            : 'border-white/12 bg-[#1B2330] text-slate-300 hover:border-emerald-400/40 hover:text-emerald-200'
+                        }`}
+                      >
+                        {naturalVoiceEnabled ? 'Natural Locked' : 'Keep Natural'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => handlePreviewVoiceTone(selectedToneCharacterId)}
@@ -3604,9 +3850,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          updateCharacterVoiceTone(selectedToneCharacterId, { pitch: 1.0, speed: 1.0 })
-                        }
+                        onClick={() => handleSetNaturalVoice(true)}
                         className="rounded-md border border-white/12 bg-[#1B2330] px-2.5 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:border-white/25 hover:text-white"
                       >
                         Reset
@@ -3763,6 +4007,14 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
               onAddScene={handleAddScene}
               onDeleteScene={handleDeleteScene}
               onMoveScene={handleMoveScene}
+              renderQuality={renderQuality}
+              onApplyExportPreset={(presetId) => {
+                const preset = EXPORT_QUICK_PRESETS.find((p) => p.id === presetId);
+                if (!preset) return;
+                setRenderQuality(preset.renderQuality);
+                updateCinematicFx(preset.cinematicFx);
+                onNotify(`Applied ${preset.label} export preset.`, 'success');
+              }}
             />
           )}
 
@@ -3938,7 +4190,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                   <div
                     role="tablist"
                     aria-label="Filter avatars by genre"
-                    className="flex flex-wrap items-center gap-1.5 rounded-lg border border-white/8 bg-[#101620] p-1"
+                    className="flex flex-wrap items-center gap-1.5 rounded-xl border border-white/8 bg-[#101620] p-1.5"
                   >
                     {AVATAR_GENRE_OPTIONS.map((option) => {
                       const active = avatarGenreFilter === option.id;
@@ -3948,11 +4200,12 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                           type="button"
                           role="tab"
                           aria-selected={active}
+                          data-testid={`avatar-genre-pill-${option.id}`}
                           onClick={() => setAvatarGenreFilter(option.id)}
-                          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
                             active
                               ? 'border-[#E5484D] bg-[#E5484D]/15 text-white'
-                              : 'border-transparent bg-transparent text-slate-400 hover:border-white/10 hover:bg-white/5 hover:text-slate-200'
+                              : 'border-white/8 bg-[#151C28] text-slate-400 hover:border-white/20 hover:text-slate-200'
                           }`}
                         >
                           <span>{option.label}</span>
@@ -4101,19 +4354,39 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                           {preset.description}
                         </p>
                         <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] font-medium uppercase tracking-wider text-slate-500">
-                          {preset.genres.map((genre) => {
-                            const label =
-                              AVATAR_GENRE_OPTIONS.find((opt) => opt.id === genre)?.label || genre;
-                            const isMatched = avatarGenreFilter === genre;
+                          {(() => {
+                            const ordered =
+                              avatarGenreFilter !== 'all' &&
+                              preset.genres.includes(avatarGenreFilter)
+                                ? [
+                                    avatarGenreFilter,
+                                    ...preset.genres.filter((g) => g !== avatarGenreFilter),
+                                  ]
+                                : preset.genres;
+                            const visible = ordered.slice(0, 4);
+                            const remaining = ordered.length - visible.length;
                             return (
-                              <span
-                                key={genre}
-                                className={isMatched ? 'text-[#FCA5A5]' : 'text-slate-500'}
-                              >
-                                {label}
-                              </span>
+                              <>
+                                {visible.map((genre) => {
+                                  const label =
+                                    AVATAR_GENRE_OPTIONS.find((opt) => opt.id === genre)?.label ||
+                                    genre;
+                                  const isMatched = avatarGenreFilter === genre;
+                                  return (
+                                    <span
+                                      key={genre}
+                                      className={isMatched ? 'text-[#FCA5A5]' : 'text-slate-500'}
+                                    >
+                                      {label}
+                                    </span>
+                                  );
+                                })}
+                                {remaining > 0 && (
+                                  <span className="font-mono text-slate-600">+{remaining}</span>
+                                )}
+                              </>
                             );
-                          })}
+                          })()}
                         </div>
                       </button>
                     );

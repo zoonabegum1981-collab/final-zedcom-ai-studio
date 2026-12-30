@@ -22,7 +22,18 @@ export const DEFAULT_BRAND: BrandConfig = {
   showLowerThird: true,
 };
 
-export type AvatarGenre = 'tech' | 'finance' | 'lifestyle' | 'sci-fi';
+export type AvatarGenre =
+  | 'tech'
+  | 'finance'
+  | 'lifestyle'
+  | 'sci-fi'
+  | 'horror'
+  | 'kids-story'
+  | 'suspense'
+  | 'drama'
+  | 'thriller'
+  | 'fights'
+  | 'kashmiri-culture';
 export type AvatarGenreFilter = 'all' | AvatarGenre;
 
 export const AVATAR_GENRE_OPTIONS: Array<{ id: AvatarGenreFilter; label: string }> = [
@@ -31,6 +42,13 @@ export const AVATAR_GENRE_OPTIONS: Array<{ id: AvatarGenreFilter; label: string 
   { id: 'finance', label: 'Finance' },
   { id: 'lifestyle', label: 'Lifestyle' },
   { id: 'sci-fi', label: 'Sci-Fi' },
+  { id: 'horror', label: 'Horror' },
+  { id: 'kids-story', label: 'Kids Story' },
+  { id: 'suspense', label: 'Suspense' },
+  { id: 'drama', label: 'Drama' },
+  { id: 'thriller', label: 'Thriller' },
+  { id: 'fights', label: 'Fights' },
+  { id: 'kashmiri-culture', label: 'Kashmiri Culture' },
 ];
 
 export const AVATAR_PRESETS: Array<{
@@ -49,7 +67,7 @@ export const AVATAR_PRESETS: Array<{
     id: 'nova',
     name: 'Aarav',
     archetype: 'Hoodie Adventurer',
-    genres: ['tech', 'sci-fi'],
+    genres: ['tech', 'sci-fi', 'kids-story', 'suspense', 'kashmiri-culture', 'drama'],
     expressions: ['happy', 'surprise', 'smirk', 'fear', 'neutral'],
     lightingStyles: ['cyclorama', 'cyber_neon', 'obsidian_loft', 'skyline'],
     description: 'Cream zip hoodie, cobalt blue tee, cargo shorts, red sneakers & spiky chestnut hair.',
@@ -61,7 +79,8 @@ export const AVATAR_PRESETS: Array<{
       hairColor: '#543929',
       gestureIntensity: 1.0,
       voice: 'Puck',
-      voiceStyle: 'Friendly, expressive young Indian Hindi cartoon storyteller',
+      voiceStyle: 'Warm, natural, conversational Indian Hindi storyteller with authentic human tone',
+      naturalVoice: true,
       eyeColor: '#5F7C76',
       facialHair: 'none',
       language: 'hi-IN',
@@ -77,7 +96,7 @@ export const AVATAR_PRESETS: Array<{
     id: 'kai',
     name: 'Rohan',
     archetype: 'Sporty Skater',
-    genres: ['lifestyle', 'tech'],
+    genres: ['fights', 'thriller', 'lifestyle', 'horror', 'tech', 'suspense'],
     expressions: ['happy', 'laugh', 'shout', 'angry', 'surprise'],
     lightingStyles: ['cyclorama', 'editorial', 'obsidian', 'cyber_neon'],
     description: 'Amber varsity hoodie, studio neck headphones, teal shorts & wavy espresso hair.',
@@ -89,7 +108,8 @@ export const AVATAR_PRESETS: Array<{
       hairColor: '#2C1F1A',
       gestureIntensity: 1.1,
       voice: 'Fenrir',
-      voiceStyle: 'Upbeat, energetic Hindi Shorts & cartoon host',
+      voiceStyle: 'Natural, relatable, warm Hindi host with realistic conversational cadence',
+      naturalVoice: true,
       eyeColor: '#69442B',
       facialHair: 'stubble',
       language: 'hi-IN',
@@ -105,7 +125,7 @@ export const AVATAR_PRESETS: Array<{
     id: 'mina',
     name: 'Ananya',
     archetype: 'Cheerful Star',
-    genres: ['lifestyle', 'finance'],
+    genres: ['kids-story', 'kashmiri-culture', 'lifestyle', 'drama', 'finance', 'horror'],
     expressions: ['happy', 'giggle', 'laugh', 'sad', 'cry'],
     lightingStyles: ['editorial', 'cyclorama', 'zen_garden', 'skyline'],
     description: 'Flowing honey-chestnut wavy hair, sunlit freckles, warm cream cardigan & pleated skirt.',
@@ -117,7 +137,8 @@ export const AVATAR_PRESETS: Array<{
       hairColor: '#8A5A32',
       gestureIntensity: 1.15,
       voice: 'Kore',
-      voiceStyle: 'Bright, cheerful Hindi animated character voice',
+      voiceStyle: 'Gentle, clear, natural Hindi conversational voice with warm human expression',
+      naturalVoice: true,
       eyeColor: '#4A2A1A',
       facialHair: 'none',
       language: 'hi-IN',
@@ -133,7 +154,7 @@ export const AVATAR_PRESETS: Array<{
     id: 'rex',
     name: 'Kabir',
     archetype: 'Smart Explorer',
-    genres: ['finance', 'sci-fi', 'tech'],
+    genres: ['finance', 'suspense', 'horror', 'thriller', 'drama', 'sci-fi', 'fights', 'tech', 'kashmiri-culture'],
     expressions: ['neutral', 'frown', 'smirk', 'angry', 'fear', 'sad', 'cry', 'shout', 'giggle'],
     lightingStyles: ['obsidian', 'obsidian_loft', 'zen_garden', 'skyline', 'editorial', 'cyber_neon'],
     description: 'Mint explorer jacket, crossbody strap, round glasses & tousled curly hair.',
@@ -145,7 +166,8 @@ export const AVATAR_PRESETS: Array<{
       hairColor: '#1E1B1A',
       gestureIntensity: 0.95,
       voice: 'Zephyr',
-      voiceStyle: 'Curious, clever Hindi explainer and movie narrator',
+      voiceStyle: 'Calm, natural, articulate Hindi narrator with authentic human warmth',
+      naturalVoice: true,
       eyeColor: '#3D6B5E',
       facialHair: 'none',
       language: 'hi-IN',

@@ -214,6 +214,7 @@ export interface AvatarConfig {
   voiceStyle: string;
   voicePitch?: number; // 0.6 to 1.5 (1.0 = neutral)
   voiceSpeed?: number; // 0.6 to 1.6 (1.0 = neutral)
+  naturalVoice?: boolean; // When true, keeps pitch/speed natural at 1.0x with conversational delivery
   characterVoiceTones?: Partial<Record<AvatarId, VoiceToneSettings>>;
   eyeColor?: string;
   facialHair?: 'none' | 'stubble';
@@ -262,10 +263,35 @@ export type AudioMixTrackId =
   | 'inspiring_doc'
   | 'lofi_chill'
   | 'epic_action'
+  | 'kashmiri_valley'
+  | 'horror_dread'
+  | 'kids_wonder'
+  | 'suspense_noir'
+  | 'emotional_drama'
+  | 'high_octane_fight'
+  | 'finance_corporate'
+  | 'lifestyle_sunny'
+  | 'synthwave_scifi'
+  | 'romantic_sunset'
+  | 'calm_meditation'
+  | 'viral_phonk_energy'
+  | 'amb_monsoon_rain'
+  | 'amb_forest_breeze'
+  | 'amb_ocean_waves'
+  | 'amb_night_city'
+  | 'amb_cosmic_space'
+  | 'amb_cyberpunk_hum'
+  | 'amb_fireplace'
+  | 'amb_vinyl_crackle'
+  | 'amb_studio_room'
+  | 'amb_cafe_murmur'
   | 'custom';
+
+export type AudioMixMode = 'auto' | 'manual';
 
 export interface AudioMixConfig {
   trackId: AudioMixTrackId;
+  mode?: AudioMixMode;
   customLabel?: string;
   musicVolume: number; // 0 to 1
   voiceVolume: number; // 0 to 1

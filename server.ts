@@ -2338,47 +2338,47 @@ app.post('/api/ai/voiceover', async (req, res) => {
   const deliveryMode = req.body?.deliveryMode === 'song' ? 'song' : 'talk';
   const ttsStyleByLang: Record<ServerLanguage, { talk: string; song: string; ttsLang: string }> = {
     'ur-IN': {
-      talk: 'Warm, natural Indian Urdu host with clear Nastaliq pronunciation, normal speaking speed, crisp continuous flow with no long pauses',
+      talk: 'Warm, natural, human-sounding Indian Urdu speaker with clear Nastaliq pronunciation, relaxed conversational rhythm, authentic intonation, no robotic or exaggerated delivery',
       song: 'Expressive melodic Urdu singing style, soulful catchy short-form jingle cadence with clear pronunciation',
       ttsLang: 'ur-IN',
     },
     'ks-IN': {
-      talk: 'Warm, authentic, natural Kashmiri (Koshur) storyteller with clear Kashmiri pronunciation, normal speaking speed, no long pauses',
+      talk: 'Warm, authentic, natural human Kashmiri (Koshur) storyteller with clear pronunciation, calm conversational pacing, realistic intonation, no exaggerated or robotic tone',
       song: 'Expressive melodic Kashmiri folk-inspired singing style, joyful catchy short-form jingle cadence',
       ttsLang: 'ur-IN',
     },
     'pa-IN': {
-      talk: 'Natural Punjabi host with clear Gurmukhi pronunciation, normal speaking speed, crisp continuous flow with no long pauses',
+      talk: 'Warm, natural human Punjabi speaker with clear Gurmukhi pronunciation, authentic everyday conversational cadence, smooth flow without robotic pauses',
       song: 'Upbeat melodic Punjabi singing style, joyful rhythmic catchy short-form jingle cadence',
       ttsLang: 'pa-IN',
     },
     'hi-IN': {
-      talk: 'Warm, crisp, natural Indian Hindi anchor with clear Devanagari pronunciation, normal speaking speed, continuous flow with no long pauses',
+      talk: 'Warm, natural, human-sounding Indian Hindi speaker with clear Devanagari pronunciation, relaxed everyday conversational tone, realistic breathing and intonation, not robotic or cartoonish',
       song: 'Expressive upbeat melodic Hindi singing style, joyful catchy rhythmic reel jingle cadence with clear Devanagari pronunciation',
       ttsLang: 'hi-IN',
     },
     hinglish: {
-      talk: 'Warm, crisp, natural Indian Hinglish host with normal speaking speed, continuous flow with no long pauses',
-      song: 'Expressive upbeat melodic Hinglish singing style, catchy rhythmic reel jingle cadence',
+      talk: 'Warm, natural human Indian Hinglish speaker, relaxed conversational tone, realistic pacing and intonation, not robotic or exaggerated',
+      song: 'Upbeat melodic Hinglish singing style, catchy rhythmic reel jingle cadence',
       ttsLang: 'hi-IN',
     },
     'en-US': {
-      talk: 'Crisp, natural host with normal speaking speed and continuous flow with no long pauses',
+      talk: 'Warm, natural human speaker with relaxed conversational cadence, realistic intonation and effortless phrasing, not robotic or overly theatrical',
       song: 'Upbeat melodic rhythmic singing, joyful catchy short-form jingle cadence',
       ttsLang: 'en-US',
     },
     'es-ES': {
-      talk: 'Natural Spanish host with clear pronunciation, normal speaking speed, continuous flow with no long pauses',
+      talk: 'Warm, natural human Spanish speaker with clear pronunciation, relaxed conversational tone, realistic phrasing and intonation',
       song: 'Upbeat melodic Spanish singing style, joyful catchy short-form jingle cadence',
       ttsLang: 'es-ES',
     },
     'fr-FR': {
-      talk: 'Warm, crisp, natural French narrator with clear pronunciation, normal speaking speed, no long pauses',
+      talk: 'Warm, natural human French narrator with clear pronunciation, effortless conversational pacing, realistic warmth and intonation',
       song: 'Upbeat melodic French singing style, joyful catchy short-form jingle cadence',
       ttsLang: 'fr-FR',
     },
     'ja-JP': {
-      talk: 'Clear, natural Japanese host with crisp pronunciation, normal speaking speed, continuous flow with no long pauses',
+      talk: 'Clear, warm, natural human Japanese speaker with authentic conversational cadence, realistic intonation and smooth pacing',
       song: 'Upbeat melodic Japanese singing style, bright catchy short-form jingle cadence',
       ttsLang: 'ja-JP',
     },
@@ -2403,7 +2403,10 @@ app.post('/api/ai/voiceover', async (req, res) => {
           annotations: [
             {
               type: 'speech_metadata',
-              style: deliveryMode === 'song' ? `${defaultStyle}. ${style}` : style,
+              style:
+                deliveryMode === 'song'
+                  ? `${defaultStyle}. ${style}`
+                  : `${style}. Speak in a genuine, natural human voice with realistic warmth and conversational flow.`,
             },
           ],
         },

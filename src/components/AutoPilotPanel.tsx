@@ -276,7 +276,7 @@ export function AutoPilotPanel({
             className="w-full rounded-lg border border-white/10 bg-[#18202C] px-3 py-2 text-xs text-slate-100 focus:border-[#E5484D] focus:outline-none"
           >
             <option value="hd_1080p">1080p HD (Fast Upload)</option>
-            <option value="uhd_4k">4K UHD (High Bitrate)</option>
+            <option value="uhd_4k">4K Cinematic (UHD High Bitrate)</option>
           </select>
         </label>
       </div>

@@ -10,6 +10,10 @@ export const DEFAULT_VOICE_TONE: VoiceToneSettings = {
   speed: 1.0,
 };
 
+export function isNaturalVoiceTone(tone: VoiceToneSettings): boolean {
+  return Math.abs(clampVoicePitch(tone.pitch) - 1.0) < 0.02 && Math.abs(clampVoiceSpeed(tone.speed) - 1.0) < 0.02;
+}
+
 export function clampVoicePitch(value: number | undefined | null): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 1.0;
   return Math.max(VOICE_PITCH_MIN, Math.min(VOICE_PITCH_MAX, Math.round(value * 100) / 100));

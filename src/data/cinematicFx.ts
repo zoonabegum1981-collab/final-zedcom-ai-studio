@@ -87,3 +87,96 @@ export const TRANSITION_OPTIONS: Array<{ id: TransitionStyle; label: string }> =
   { id: 'flash', label: 'Cinema Flash' },
   { id: 'cut', label: 'Hard Cut' },
 ];
+
+export type ExportQuickPresetId =
+  | '1080p_standard'
+  | '1080p_cinematic'
+  | '4k_studio'
+  | '4k_cinematic';
+
+export interface ExportQuickPreset {
+  id: ExportQuickPresetId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  renderQuality: 'hd_1080p' | 'uhd_4k';
+  cinematicFx: CinematicFxConfig;
+}
+
+export const EXPORT_QUICK_PRESETS: ExportQuickPreset[] = [
+  {
+    id: '4k_cinematic',
+    label: '4K Cinematic',
+    shortLabel: '4K Cinema',
+    description: 'Ultra-sharp 4K UHD with Teal & Orange grade, 2.39:1 letterbox, vignette, grain, flare & bokeh',
+    renderQuality: 'uhd_4k',
+    cinematicFx: {
+      colorGrade: 'teal_orange',
+      letterbox: true,
+      vignette: true,
+      filmGrain: true,
+      lensFlare: true,
+      particles: true,
+      transition: 'seamless_glide',
+    },
+  },
+  {
+    id: '4k_studio',
+    label: '4K UHD Studio',
+    shortLabel: '4K Studio',
+    description: 'Clean broadcast 4K UHD without letterbox or film grain',
+    renderQuality: 'uhd_4k',
+    cinematicFx: {
+      colorGrade: 'studio',
+      letterbox: false,
+      vignette: false,
+      filmGrain: false,
+      lensFlare: false,
+      particles: false,
+      transition: 'crossfade',
+    },
+  },
+  {
+    id: '1080p_cinematic',
+    label: '1080p Cinematic',
+    shortLabel: 'HD Cinema',
+    description: 'Fast Full HD export with full cinematic color grading & film texture',
+    renderQuality: 'hd_1080p',
+    cinematicFx: {
+      colorGrade: 'teal_orange',
+      letterbox: true,
+      vignette: true,
+      filmGrain: true,
+      lensFlare: true,
+      particles: true,
+      transition: 'seamless_glide',
+    },
+  },
+  {
+    id: '1080p_standard',
+    label: '1080p Standard',
+    shortLabel: 'HD Clean',
+    description: 'Fastest clean Full HD export for quick daily uploads',
+    renderQuality: 'hd_1080p',
+    cinematicFx: {
+      colorGrade: 'studio',
+      letterbox: false,
+      vignette: false,
+      filmGrain: false,
+      lensFlare: false,
+      particles: false,
+      transition: 'cut',
+    },
+  },
+];
+
+export function resolveExportQuickPresetId(
+  renderQuality: 'hd_1080p' | 'uhd_4k',
+  fx: CinematicFxConfig
+): ExportQuickPresetId {
+  const isCinemaLook = fx.letterbox && fx.vignette && fx.filmGrain;
+  if (renderQuality === 'uhd_4k') {
+    return isCinemaLook ? '4k_cinematic' : '4k_studio';
+  }
+  return isCinemaLook ? '1080p_cinematic' : '1080p_standard';
+}
