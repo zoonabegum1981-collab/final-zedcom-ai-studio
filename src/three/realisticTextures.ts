@@ -144,7 +144,7 @@ export function createRealisticSkinTextures(
   hasStubble: boolean,
   maxAnisotropy = 8,
   hairHex = '#181418',
-  personaId: 'nova' | 'kai' | 'mina' | 'rex' = 'nova',
+  personaId: string = 'nova',
   realism: 'stylized' | 'balanced' | 'human' = 'human'
 ): SkinTextureSet {
   const cacheKey = `${baseHex}|${hasStubble ? 1 : 0}|${hairHex}|${personaId}|${realism}|${maxAnisotropy}`;
@@ -162,7 +162,16 @@ export function createRealisticSkinTextures(
   const r = clampByte(rawR * (0.93 - humanAmt * 0.04));
   const g = clampByte(rawG * (0.89 - humanAmt * 0.04));
   const b = clampByte(rawB * (0.84 - humanAmt * 0.03));
-  const personaSalt = personaId === 'nova' ? 11 : personaId === 'kai' ? 37 : personaId === 'mina' ? 73 : 109;
+  const personaSalt =
+    personaId === 'nova'
+      ? 11
+      : personaId === 'kai'
+        ? 37
+        : personaId === 'mina'
+          ? 73
+          : personaId === 'rex'
+            ? 109
+            : Array.from(personaId).reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) & 0xfff, 17);
   const rand = seededRand(rawR * 7 + rawG * 13 + rawB * 29 + personaSalt + (hasStubble ? 99 : 0) + Math.round(humanAmt * 50));
 
   const colorCanvas = document.createElement('canvas');
@@ -206,15 +215,15 @@ export function createRealisticSkinTextures(
   };
 
   const s = colorSize;
-  // Natural blood-flow circulation (subtle & lifelike in human mode, warmer peach in stylized)
-  const rawBlush = personaId === 'mina' ? 0.34 : personaId === 'nova' ? 0.25 : 0.2;
-  const blushBoost = rawBlush * (1 - humanAmt * 0.55);
-  drawZone(s * 0.444, s * 0.538, s * 0.056, s * 0.058, blushBoost, 54, -22, -26);
-  drawZone(s * 0.556, s * 0.538, s * 0.056, s * 0.058, blushBoost, 54, -22, -26);
-  drawZone(s * 0.5, s * 0.526, s * 0.036, s * 0.024, blushBoost * 0.65, 50, -16, -20);
-  drawZone(s * 0.5, s * 0.534, s * 0.019, s * 0.019, 0.24 - humanAmt * 0.12, 46, -16, -20);
-  drawZone(s * 0.365, s * 0.51, s * 0.03, s * 0.056, 0.18 + humanAmt * 0.12, 48, -14, -18);
-  drawZone(s * 0.635, s * 0.51, s * 0.03, s * 0.056, 0.18 + humanAmt * 0.12, 48, -14, -18);
+  // Natural blood-flow circulation aligned with sculpted zygomatic arches (u=0.5±0.068)
+  const rawBlush = personaId === 'mina' ? 0.3 : personaId === 'nova' ? 0.22 : 0.17;
+  const blushBoost = rawBlush * (1 - humanAmt * 0.58);
+  drawZone(s * 0.432, s * 0.548, s * 0.052, s * 0.052, blushBoost, 48, -18, -22);
+  drawZone(s * 0.568, s * 0.548, s * 0.052, s * 0.052, blushBoost, 48, -18, -22);
+  drawZone(s * 0.5, s * 0.526, s * 0.032, s * 0.02, blushBoost * 0.55, 42, -14, -18);
+  drawZone(s * 0.5, s * 0.538, s * 0.017, s * 0.017, 0.2 - humanAmt * 0.1, 40, -14, -18);
+  drawZone(s * 0.358, s * 0.51, s * 0.028, s * 0.052, 0.16 + humanAmt * 0.1, 42, -12, -16);
+  drawZone(s * 0.642, s * 0.51, s * 0.028, s * 0.052, 0.16 + humanAmt * 0.1, 42, -12, -16);
 
   // Subtle anatomical human skin-tone zones: cooler olive-slate temples/jaw/eye-corners vs warm nose/midface
   if (humanAmt > 0.01) {
@@ -258,11 +267,11 @@ export function createRealisticSkinTextures(
   drawZone(s * 0.5, s * 0.625, s * 0.01, s * 0.012, 0.14, 26, 19, 15);
   drawZone(s * 0.5, s * 0.695, s * 0.02, s * 0.022, 0.15, 22, 16, 12);
 
-  // Soft warm upper-eyelid crease & delicate under-eye depth
-  drawZone(s * 0.456, s * 0.452, s * 0.026, s * 0.028, 0.22 + humanAmt * 0.14, -26, -30, -26);
-  drawZone(s * 0.544, s * 0.452, s * 0.026, s * 0.028, 0.22 + humanAmt * 0.14, -26, -30, -26);
-  drawZone(s * 0.456, s * 0.492, s * 0.022, s * 0.012, 0.1 + humanAmt * 0.09, -22, -24, -18);
-  drawZone(s * 0.544, s * 0.492, s * 0.022, s * 0.012, 0.1 + humanAmt * 0.09, -22, -24, -18);
+  // Soft warm upper-eyelid crease & delicate under-eye depth aligned to 3D eyes (u=0.5±0.067, v=0.493)
+  drawZone(s * 0.433, s * 0.468, s * 0.028, s * 0.024, 0.18 + humanAmt * 0.12, -24, -26, -22);
+  drawZone(s * 0.567, s * 0.468, s * 0.028, s * 0.024, 0.18 + humanAmt * 0.12, -24, -26, -22);
+  drawZone(s * 0.433, s * 0.514, s * 0.024, s * 0.012, 0.09 + humanAmt * 0.08, -20, -22, -16);
+  drawZone(s * 0.567, s * 0.514, s * 0.024, s * 0.012, 0.09 + humanAmt * 0.08, -20, -22, -16);
   drawZone(s * 0.5, s * 0.558, s * 0.016, s * 0.012, 0.18 + humanAmt * 0.1, -30, -28, -24);
   drawZone(s * 0.5, s * 0.654, s * 0.022, s * 0.014, 0.14 + humanAmt * 0.12, -26, -24, -20);
 
@@ -270,39 +279,25 @@ export function createRealisticSkinTextures(
   drawZone(s * 0.464, s * 0.635, s * 0.008, s * 0.016, 0.14 + humanAmt * 0.08, -36, -30, -26);
   drawZone(s * 0.536, s * 0.635, s * 0.008, s * 0.016, 0.14 + humanAmt * 0.08, -36, -30, -26);
 
-  // Temple blend beneath contoured hairline cap
-  const hairlineGrad = cCtx.createLinearGradient(0, s * 0.1, 0, s * 0.245);
-  hairlineGrad.addColorStop(0, `rgba(${clampByte(hr * 0.9)},${clampByte(hg * 0.9)},${clampByte(hb * 0.9)},0.84)`);
-  hairlineGrad.addColorStop(0.58, `rgba(${clampByte(hr)},${clampByte(hg)},${clampByte(hb)},0.22)`);
+  // Soft scalp shadow beneath contoured hairline cap (never paints a hard dark stripe across foreheads)
+  const hairlineGrad = cCtx.createLinearGradient(0, s * 0.08, 0, s * 0.21);
+  hairlineGrad.addColorStop(0, `rgba(${clampByte(hr * 0.92)},${clampByte(hg * 0.92)},${clampByte(hb * 0.92)},0.72)`);
+  hairlineGrad.addColorStop(0.55, `rgba(${clampByte(hr)},${clampByte(hg)},${clampByte(hb)},0.14)`);
   hairlineGrad.addColorStop(1, `rgba(${clampByte(hr)},${clampByte(hg)},${clampByte(hb)},0)`);
   cCtx.fillStyle = hairlineGrad;
-  cCtx.fillRect(0, 0, s, s * 0.245);
+  cCtx.fillRect(0, 0, s, s * 0.21);
 
-  // Painted fine eyebrow shadow + ultra-crisp individual brow hair strokes underneath 3D brows
+  // Ultra-subtle root dermal tint directly behind the 3D multi-hair sculpted eyebrows
+  // (Prevents harsh painted "double eyebrows" above/behind the real 3D brow hairs!)
   for (const side of [-1, 1] as const) {
     cCtx.save();
-    cCtx.strokeStyle = `rgba(${clampByte(hr * 0.72)},${clampByte(hg * 0.7)},${clampByte(hb * 0.68)},${0.18 + humanAmt * 0.08})`;
-    cCtx.lineWidth = s * (0.011 - humanAmt * 0.002);
+    cCtx.strokeStyle = `rgba(${clampByte(hr * 0.78)},${clampByte(hg * 0.74)},${clampByte(hb * 0.72)},${0.11 + humanAmt * 0.05})`;
+    cCtx.lineWidth = s * 0.009;
     cCtx.lineCap = 'round';
     cCtx.beginPath();
-    cCtx.moveTo(s * (0.5 + side * 0.02), s * 0.402);
-    cCtx.quadraticCurveTo(s * (0.5 + side * 0.047), s * 0.39, s * (0.5 + side * 0.072), s * 0.407);
+    cCtx.moveTo(s * (0.5 + side * 0.026), s * 0.422);
+    cCtx.quadraticCurveTo(s * (0.5 + side * 0.062), s * 0.412, s * (0.5 + side * 0.094), s * 0.428);
     cCtx.stroke();
-
-    const strokeCount = Math.round(44 + humanAmt * 56);
-    for (let bi = 0; bi < strokeCount; bi++) {
-      const t = bi / (strokeCount - 1);
-      const bx = s * (0.5 + side * (0.02 + t * 0.052));
-      const arch = Math.sin(t * Math.PI) * 0.011;
-      const by = s * (0.405 - arch + t * 0.002 + (rand() - 0.5) * 0.0042);
-      const len = s * (0.004 + rand() * 0.0038);
-      cCtx.strokeStyle = `rgba(${clampByte(hr * (0.48 + rand() * 0.36))},${clampByte(hg * (0.48 + rand() * 0.36))},${clampByte(hb * (0.48 + rand() * 0.36))},${0.24 + humanAmt * 0.24})`;
-      cCtx.lineWidth = (0.75 + rand() * 1.1) * (s / 1024);
-      cCtx.beginPath();
-      cCtx.moveTo(bx, by);
-      cCtx.lineTo(bx + side * len * 0.58, by - len * (0.68 - t * 0.58));
-      cCtx.stroke();
-    }
     cCtx.restore();
   }
 
@@ -374,10 +369,10 @@ export function createRealisticSkinTextures(
     const dx = Math.abs(u - 0.5);
     const inTZone =
       (dx < 0.055 && v > 0.3 && v < 0.72) || (dx < 0.095 && v > 0.48 && v < 0.62);
-    const amp = inTZone ? 28 + humanAmt * 26 : 14 + humanAmt * 10;
+    const amp = inTZone ? 20 + humanAmt * 18 : 10 + humanAmt * 8;
     const val = clampByte(128 - (rand() * 0.65 + 0.15) * amp);
     hCtx.fillStyle = `rgb(${val},${val},${val})`;
-    const pSize = inTZone && humanAmt > 0.4 && rand() > 0.58 ? 2 : 1.25;
+    const pSize = inTZone && humanAmt > 0.4 && rand() > 0.62 ? 1.8 : 1.15;
     hCtx.fillRect(x, y, pSize, pSize);
   }
 
@@ -654,22 +649,22 @@ export function createRealisticSkinTextures(
     aoCtx.restore();
   };
   const aoBoost = 0.72 + humanAmt * 0.28;
-  drawAo(size * 0.456, size * 0.465, size * 0.032, size * 0.038, 0.34 * aoBoost);
-  drawAo(size * 0.544, size * 0.465, size * 0.032, size * 0.038, 0.34 * aoBoost);
-  drawAo(size * 0.5, size * 0.556, size * 0.022, size * 0.018, 0.36 * aoBoost);
-  drawAo(size * 0.5, size * 0.656, size * 0.026, size * 0.016, 0.24 * aoBoost);
-  drawAo(size * 0.462, size * 0.635, size * 0.012, size * 0.018, 0.22 * aoBoost);
-  drawAo(size * 0.538, size * 0.635, size * 0.012, size * 0.018, 0.22 * aoBoost);
+  drawAo(size * 0.433, size * 0.488, size * 0.036, size * 0.034, 0.3 * aoBoost);
+  drawAo(size * 0.567, size * 0.488, size * 0.036, size * 0.034, 0.3 * aoBoost);
+  drawAo(size * 0.5, size * 0.556, size * 0.022, size * 0.018, 0.34 * aoBoost);
+  drawAo(size * 0.5, size * 0.656, size * 0.026, size * 0.016, 0.22 * aoBoost);
+  drawAo(size * 0.462, size * 0.635, size * 0.012, size * 0.018, 0.2 * aoBoost);
+  drawAo(size * 0.538, size * 0.635, size * 0.012, size * 0.018, 0.2 * aoBoost);
   drawAo(size * 0.5, size * 0.79, size * 0.14, size * 0.08, 0.32 * aoBoost);
-  const aoHairGrad = aoCtx.createLinearGradient(0, 0, 0, size * 0.26);
-  aoHairGrad.addColorStop(0, `rgba(0,0,0,${0.48 * aoBoost})`);
+  const aoHairGrad = aoCtx.createLinearGradient(0, 0, 0, size * 0.22);
+  aoHairGrad.addColorStop(0, `rgba(0,0,0,${0.4 * aoBoost})`);
   aoHairGrad.addColorStop(1, 'rgba(0,0,0,0)');
   aoCtx.fillStyle = aoHairGrad;
-  aoCtx.fillRect(0, 0, size, size * 0.26);
+  aoCtx.fillRect(0, 0, size, size * 0.22);
 
   const normalCanvas = heightCanvasToNormalCanvas(
     heightCanvas,
-    (hasStubble ? 1.75 : 1.35) + humanAmt * 0.85,
+    (hasStubble ? 1.55 : 1.15) + humanAmt * 0.62,
     true
   );
 
@@ -935,7 +930,7 @@ export function createRealisticEyeTexture(
   ctx.translate(cx, cy);
   ctx.scale(0.5, 1.0);
 
-  const irisR = size * (0.252 - humanAmt * 0.05);
+  const irisR = size * (0.22 - humanAmt * 0.042);
   const [ir, ig, ib] = hexToRgb(irisHex);
 
   // Soft outer corneal/scleral transition ring hugging the limbus

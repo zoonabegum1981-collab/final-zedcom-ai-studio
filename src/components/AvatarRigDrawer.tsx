@@ -24,12 +24,15 @@ import {
 } from '../data/avatarRigs';
 import { AVATAR_PRESETS } from '../data/seedData';
 import { FACE_EXPRESSION_PRESETS, type FaceExpressionPreset } from '../three/facialExpressions';
+import type { ExistingAvatarSignature, SavedCustomAvatar } from '../utils/imageToCharacter';
 import { ImageTo3DPanel } from './ImageTo3DPanel';
 import type {
   AvatarConfig,
   AvatarId,
   AvatarRigOverride,
   CameraPreset,
+  GeneratedAvatarAnimClip,
+  GeneratedAvatarBlueprint,
   MovieScene,
   MovieShotType,
   SceneExpressionId,
@@ -64,7 +67,21 @@ interface AvatarRigDrawerProps {
   onSwapCastAcrossScenes: (charA: AvatarId, charB: AvatarId) => void;
   onUpdateScene: (sceneId: string, patch: Partial<MovieScene>) => void;
   onJumpToScene: (index: number) => void;
-  onApplyConvertedAvatar?: (patch: Partial<AvatarConfig>) => void;
+  onApplyConvertedAvatar?: (
+    patch: Partial<AvatarConfig>,
+    dnaLabel?: string,
+    source?: 'ai_vision' | 'local_palette'
+  ) => void;
+  savedAvatars?: SavedCustomAvatar[];
+  existingAvatars?: ExistingAvatarSignature[];
+  onSelectSavedAvatar?: (item: SavedCustomAvatar) => void;
+  onDeleteSavedAvatar?: (id: string) => void;
+  previewAnimClip?: GeneratedAvatarAnimClip | null;
+  onPreviewAnimClip?: (clip: GeneratedAvatarAnimClip | null) => void;
+  onUpdateGeneratedBlueprint?: (
+    characterId: AvatarId,
+    next: GeneratedAvatarBlueprint | undefined
+  ) => void;
   onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -136,6 +153,13 @@ export function AvatarRigDrawer({
   onUpdateScene,
   onJumpToScene,
   onApplyConvertedAvatar,
+  savedAvatars = [],
+  existingAvatars = [],
+  onSelectSavedAvatar,
+  onDeleteSavedAvatar,
+  previewAnimClip,
+  onPreviewAnimClip,
+  onUpdateGeneratedBlueprint,
   onNotify,
 }: AvatarRigDrawerProps) {
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('outfit');
@@ -337,6 +361,49 @@ export function AvatarRigDrawer({
               );
             })}
           </div>
+          {savedAvatars.length > 0 && onSelectSavedAvatar && (
+            <div className="mt-2.5 border-t border-white/8 pt-2.5">
+              <div className="mb-1.5 flex items-center justify-between text-[10px]">
+                <span className="font-medium text-emerald-300">My Saved Human 3D Avatars</span>
+                <span className="font-mono text-slate-500">{savedAvatars.length}</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {savedAvatars.map((item) => {
+                  const thumb = item.patch.portrait?.dataUrl;
+                  const active = Boolean(
+                    baseAvatar.generatedBlueprint?.id &&
+                      item.patch.generatedBlueprint?.id === baseAvatar.generatedBlueprint.id
+                  );
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onSelectSavedAvatar(item)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border py-1 pl-1 pr-2 text-[10px] font-medium transition-colors ${
+                        active
+                          ? 'border-[#E5484D] bg-[#E5484D]/15 text-white'
+                          : 'border-white/10 bg-[#161D28] text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      {thumb ? (
+                        <img
+                          src={thumb}
+                          alt={item.label}
+                          className="h-5 w-5 rounded object-cover"
+                        />
+                      ) : (
+                        <span
+                          className="h-5 w-5 rounded"
+                          style={{ backgroundColor: item.patch.primaryColor || '#2563EB' }}
+                        />
+                      )}
+                      <span className="max-w-[84px] truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Quick Cast Actions */}
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
@@ -554,9 +621,24 @@ export function AvatarRigDrawer({
               <ImageTo3DPanel
                 compact
                 avatar={resolvedSelected}
-                onApplyConvertedAvatar={(patch) => {
+                savedAvatars={savedAvatars}
+                existingAvatars={existingAvatars}
+                onSelectSavedAvatar={onSelectSavedAvatar}
+                onDeleteSavedAvatar={onDeleteSavedAvatar}
+                previewAnimClip={previewAnimClip}
+                onPreviewAnimClip={onPreviewAnimClip}
+                onUpdateGeneratedBlueprint={(next) => {
+                  if (onUpdateGeneratedBlueprint) {
+                    onUpdateGeneratedBlueprint(selectedCharacterId, next);
+                  } else {
+                    onUpdateCharacterOverride(selectedCharacterId, {
+                      generatedBlueprint: next,
+                    });
+                  }
+                }}
+                onApplyConvertedAvatar={(patch, dnaLabel, source) => {
                   if (onApplyConvertedAvatar) {
-                    onApplyConvertedAvatar(patch);
+                    onApplyConvertedAvatar(patch, dnaLabel, source);
                   } else {
                     onUpdateCharacterOverride(selectedCharacterId, patch);
                   }

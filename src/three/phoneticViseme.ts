@@ -465,24 +465,34 @@ export function evaluatePhoneticVisemeFrame(params: {
   const cueDur = Math.max(0.04, curCue.endSec - curCue.startSec);
   const localT = Math.max(0, Math.min(1, (timeSec - curCue.startSec) / cueDur));
 
-  // Coarticulation blend window: smoothly carry in from prev cue & anticipate next cue
-  const prevBlend = localT < 0.24 ? (1 - localT / 0.24) * 0.38 : 0;
-  const nextBlend = localT > 0.72 ? ((localT - 0.72) / 0.28) * 0.34 : 0;
+  // Coarticulation blend window with anticipation before bilabial plosives (PP: M/B/P)
+  // and crisper snap on stops/fricatives vs smooth holds on open vowels
+  const isPlosive = (v: VisemeId) => v === 'PP' || v === 'DD' || v === 'kk';
+  const prevWindow = isPlosive(curCue.viseme) ? 0.18 : 0.26;
+  const nextWindow = isPlosive(nextCue.viseme) ? 0.34 : 0.28;
+  const prevBlend = localT < prevWindow ? (1 - localT / prevWindow) * 0.36 : 0;
+  const nextBlend = localT > 1 - nextWindow ? ((localT - (1 - nextWindow)) / nextWindow) * 0.36 : 0;
   const curBlend = Math.max(0, 1 - prevBlend - nextBlend);
 
   weights[prevCue.viseme] += prevBlend;
   weights[curCue.viseme] += curBlend;
   weights[nextCue.viseme] += nextBlend;
 
+  // Anticipatory lip closure squeeze right before M/B/P so speech looks unmistakably natural
+  if (nextCue.viseme === 'PP' && localT > 0.72) {
+    const anticipate = ((localT - 0.72) / 0.28) * 0.24;
+    weights.PP += anticipate;
+  }
+
   // Fuse real-time FFT formant bias when voiceover audio is actively playing
   if (formants.active) {
     const audioHint = inferAudioVisemeBias(formants);
-    const blend = audioHint.viseme === 'sil' ? 0.68 : audioHint.strength * 0.42;
+    const blend = audioHint.viseme === 'sil' ? 0.74 : audioHint.strength * 0.48;
     for (const v of ALL_VISEMES) weights[v] *= 1 - blend;
     weights[audioHint.viseme] += blend;
   } else if (hasRealAudio && audioEnergyFallback < 0.06) {
-    for (const v of ALL_VISEMES) weights[v] *= 0.35;
-    weights.sil += 0.65;
+    for (const v of ALL_VISEMES) weights[v] *= 0.3;
+    weights.sil += 0.7;
   }
 
   // Compute blended rig target channels + dominant active viseme id

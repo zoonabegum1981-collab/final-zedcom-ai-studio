@@ -18,6 +18,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Undo2,
   Upload,
   Volume2,
@@ -33,10 +34,13 @@ import { MovieScenesPanel } from './MovieScenesPanel';
 import { TimelineAudioMixer } from './TimelineAudioMixer';
 import { TimelineSfxTriggerBar } from './TimelineSfxTriggerBar';
 import { ImageTo3DPanel } from './ImageTo3DPanel';
+import { StudioLightingPanel } from './StudioLightingPanel';
 import {
   convertImageFileToCharacterDna,
   loadSavedCustomAvatars,
+  makeUniqueAvatarLabel,
   saveCustomAvatars,
+  type ExistingAvatarSignature,
   type SavedCustomAvatar,
 } from '../utils/imageToCharacter';
 import { AUDIO_LIBRARY_ITEMS, renderLibraryAudioWav, triggerLiveSoundboardSfx } from '../utils/audioLibrary';
@@ -50,6 +54,7 @@ import {
   resolveExportQuickPresetId,
   type ExportQuickPresetId,
 } from '../data/cinematicFx';
+import { DEFAULT_STUDIO_LIGHTING } from '../data/studioLighting';
 import {
   findPreferredSpeechVoice,
   getLanguageMeta,
@@ -119,6 +124,7 @@ import type {
   AudioMixTrackId,
   AvatarConfig,
   AvatarId,
+  AvatarPortraitConfig,
   AvatarRigOverride,
   BrandConfig,
   CameraPreset,
@@ -126,11 +132,14 @@ import type {
   CinematicFxConfig,
   ContentLanguage,
   DeliveryMode,
+  GeneratedAvatarAnimClip,
+  GeneratedAvatarBlueprint,
   MovieScene,
   ProjectArtifact,
   ReelProject,
   RenderQuality,
   SocialPlatform,
+  StudioLightingConfig,
   VoiceId,
   VoiceToneSettings,
 } from '../types/studio';
@@ -326,6 +335,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     };
   };
   const [expressionOverride, setExpressionOverride] = useState<FaceExpressionPreset>('auto');
+  const [previewAnimClip, setPreviewAnimClip] = useState<GeneratedAvatarAnimClip | null>(null);
   const [selectedToneCharacterId, setSelectedToneCharacterId] = useState<AvatarId>(activeReel.avatar.id);
   const [rigDrawerOpen, setRigDrawerOpen] = useState(false);
   const [drawerCharacterId, setDrawerCharacterId] = useState<AvatarId>(activeReel.avatar.id);
@@ -339,6 +349,28 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   const [savedCustomAvatars, setSavedCustomAvatars] = useState<SavedCustomAvatar[]>(() =>
     loadSavedCustomAvatars()
   );
+
+  const existingAvatarSignatures = useMemo<ExistingAvatarSignature[]>(() => {
+    const builtIns: ExistingAvatarSignature[] = AVATAR_PRESETS.map((p) => ({
+      name: p.name,
+      headShape: p.id === 'kai' || p.id === 'rex' ? 'sculpted_jaw' : 'oval',
+      hairStyle: p.id === 'nova' ? 'long_flow' : p.id === 'mina' ? 'bob' : 'swept_hero',
+      torso: p.id === 'rex' ? 'bomber_jacket' : 'hoodie',
+      bottom: 'pants',
+      primaryColor: p.defaults.primaryColor,
+      accentColor: p.defaults.accentColor,
+    }));
+    const saved: ExistingAvatarSignature[] = savedCustomAvatars.map((item) => ({
+      name: item.label,
+      headShape: item.patch.generatedBlueprint?.headStyle.shape,
+      hairStyle: item.patch.generatedBlueprint?.headStyle.hairStyle,
+      torso: item.patch.generatedBlueprint?.outfitStyle.torso,
+      bottom: item.patch.generatedBlueprint?.outfitStyle.bottom,
+      primaryColor: item.patch.primaryColor,
+      accentColor: item.patch.accentColor,
+    }));
+    return [...builtIns, ...saved];
+  }, [savedCustomAvatars]);
 
   const avatarGenreCounts = useMemo(() => {
     const counts = Object.fromEntries(
@@ -498,6 +530,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   );
   const playbackMovieScenes = exportScenesOverride ?? movieScenes;
   const cinematicFx: CinematicFxConfig = activeReel.cinematicFx || DEFAULT_CINEMATIC_FX;
+  const studioLighting: StudioLightingConfig = activeReel.studioLighting || DEFAULT_STUDIO_LIGHTING;
   const isMovieActive = movieModeEnabled && playbackMovieScenes.length > 0;
   const audioMix: AudioMixConfig = useMemo(
     () => ({ ...DEFAULT_AUDIO_MIX, ...(activeReel.audioMix || {}) }),
@@ -1791,22 +1824,31 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     }
 
     const targetId = patch.id || activeReel.avatar.id;
+    const uniqueLabel = makeUniqueAvatarLabel(
+      patch.generatedBlueprint?.name || dnaLabel || 'Human 3D Avatar',
+      savedCustomAvatars
+    );
+    const savedBlueprint = patch.generatedBlueprint
+      ? { ...patch.generatedBlueprint, name: uniqueLabel }
+      : undefined;
+    const savedPortrait = patch.portrait
+      ? { ...patch.portrait, label: uniqueLabel }
+      : undefined;
+    const enrichedPatch: Partial<AvatarConfig> = {
+      ...patch,
+      id: targetId,
+      realismMode: 'human',
+      ...(savedBlueprint ? { generatedBlueprint: savedBlueprint } : {}),
+      ...(savedPortrait ? { portrait: savedPortrait } : {}),
+    };
+
     const mergedAvatar: AvatarConfig = {
       ...activeReel.avatar,
-      ...patch,
+      ...enrichedPatch,
       id: targetId,
       stage: activeReel.avatar.stage,
       camera: activeReel.avatar.camera,
       characterVoiceTones: activeReel.avatar.characterVoiceTones,
-    };
-
-    const overridePatch: AvatarRigOverride = extractRigOverrideFromAvatar(patch);
-    const nextOverrides: Partial<Record<AvatarId, AvatarRigOverride>> = {
-      ...(activeReel.characterOverrides || {}),
-      [targetId]: {
-        ...(activeReel.characterOverrides?.[targetId] || {}),
-        ...overridePatch,
-      },
     };
 
     const nextScenes =
@@ -1814,7 +1856,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         ? movieScenes.map((sc) => ({
             ...sc,
             characterId: targetId,
-            ...(patch.voice ? { voice: patch.voice } : {}),
+            ...(enrichedPatch.voice ? { voice: enrichedPatch.voice } : {}),
             ...(sc.secondaryCharacterId === targetId
               ? {
                   secondaryCharacterId:
@@ -1824,30 +1866,53 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
           }))
         : activeReel.movieScenes;
 
+    // Keep built-in preset overrides pristine so importing creates a brand-new standalone avatar
     onUpdateReel({
       ...activeReel,
       avatar: mergedAvatar,
-      characterOverrides: nextOverrides,
       movieScenes: nextScenes,
     });
+    setPreviewAnimClip(savedBlueprint?.animationProfile.defaultClip || null);
 
-    const dataUrl = patch.portrait?.dataUrl;
-    if (dataUrl) {
+    if (savedPortrait?.dataUrl || savedBlueprint) {
       const nextEntry: SavedCustomAvatar = {
-        id: `custom-${Date.now()}`,
-        label: dnaLabel || 'Custom 3D Avatar',
+        id: `custom-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        label: uniqueLabel,
         baseAvatarId: targetId,
         source,
         createdAt: new Date().toISOString(),
-        patch: { ...patch, id: targetId },
+        patch: { ...enrichedPatch, id: targetId },
       };
       setSavedCustomAvatars((prev) => {
-        const deduped = prev.filter((item) => item.patch.portrait?.dataUrl !== dataUrl);
-        const nextList = [nextEntry, ...deduped].slice(0, 8);
+        const nextList = [nextEntry, ...prev].slice(0, 24);
         saveCustomAvatars(nextList);
         return nextList;
       });
     }
+  };
+
+  const syncActiveSavedAvatar = (patch: Partial<AvatarConfig>) => {
+    const activeBpId = activeReel.avatar.generatedBlueprint?.id;
+    const activePhotoUrl = activeReel.avatar.portrait?.dataUrl;
+    if (!activeBpId && !activePhotoUrl) return;
+    setSavedCustomAvatars((prev) => {
+      let changed = false;
+      const nextList = prev.map((item) => {
+        const matchBp = Boolean(activeBpId && item.patch.generatedBlueprint?.id === activeBpId);
+        const matchPhoto = Boolean(
+          !activeBpId && activePhotoUrl && item.patch.portrait?.dataUrl === activePhotoUrl
+        );
+        if (!matchBp && !matchPhoto) return item;
+        changed = true;
+        return {
+          ...item,
+          label: patch.generatedBlueprint?.name || item.label,
+          patch: { ...item.patch, ...patch },
+        };
+      });
+      if (changed) saveCustomAvatars(nextList);
+      return changed ? nextList : prev;
+    });
   };
 
   const handleSelectSavedAvatar = (item: SavedCustomAvatar) => {
@@ -1857,26 +1922,70 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       setExternalAvatarFlip(false);
     }
     const targetId = item.patch.id || item.baseAvatarId || activeReel.avatar.id;
-    const overridePatch: AvatarRigOverride = extractRigOverrideFromAvatar(item.patch);
     onUpdateReel({
       ...activeReel,
       avatar: {
         ...activeReel.avatar,
         ...item.patch,
         id: targetId,
+        realismMode: item.patch.realismMode || 'human',
         stage: activeReel.avatar.stage,
         camera: activeReel.avatar.camera,
         characterVoiceTones: activeReel.avatar.characterVoiceTones,
       },
-      characterOverrides: {
-        ...(activeReel.characterOverrides || {}),
-        [targetId]: {
-          ...(activeReel.characterOverrides?.[targetId] || {}),
-          ...overridePatch,
-        },
+    });
+    setPreviewAnimClip(item.patch.generatedBlueprint?.animationProfile.defaultClip || null);
+    onNotify(`Loaded "${item.label}" human 3D avatar onto the stage.`, 'success');
+  };
+
+  const handleUpdateGeneratedBlueprint = (
+    characterId: AvatarId,
+    next: GeneratedAvatarBlueprint | undefined
+  ) => {
+    const colorPatch = next
+      ? {
+          primaryColor: next.palette.primary,
+          accentColor: next.palette.accent,
+          skinTone: next.palette.skin,
+          hairColor: next.palette.hair,
+          eyeColor: next.palette.eyes,
+        }
+      : {};
+    if (characterId === activeReel.avatar.id) {
+      const nextAvatar: AvatarConfig = {
+        ...activeReel.avatar,
+        ...colorPatch,
+        generatedBlueprint: next,
+      };
+      onUpdateReel({
+        ...activeReel,
+        avatar: nextAvatar,
+      });
+      if (next) {
+        syncActiveSavedAvatar({ ...colorPatch, generatedBlueprint: next });
+      }
+    } else {
+      handleUpdateCharacterOverride(characterId, {
+        ...colorPatch,
+        generatedBlueprint: next,
+      });
+    }
+    if (!next) {
+      setPreviewAnimClip(null);
+    }
+  };
+
+  const handleUpdateActivePortrait = (portrait: AvatarPortraitConfig | undefined) => {
+    onUpdateReel({
+      ...activeReel,
+      avatar: {
+        ...activeReel.avatar,
+        portrait,
       },
     });
-    onNotify(`Loaded "${item.label}" 3D avatar onto the stage.`, 'success');
+    if (portrait) {
+      syncActiveSavedAvatar({ portrait });
+    }
   };
 
   const handleDeleteSavedAvatar = (id: string) => {
@@ -1894,7 +2003,11 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     if (!file) return;
     setQuickConvertingImage(true);
     try {
-      const { dna, patch } = await convertImageFileToCharacterDna(file, 'photo_face');
+      const { dna, patch } = await convertImageFileToCharacterDna(
+        file,
+        'photo_face',
+        existingAvatarSignatures
+      );
       handleApplyConvertedAvatar(patch, dna.characterLabel, dna.source, true);
       setTab('avatar');
       onNotify(
@@ -2541,6 +2654,13 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     });
   };
 
+  const updateStudioLighting = (next: StudioLightingConfig) => {
+    onUpdateReel({
+      ...activeReel,
+      studioLighting: next,
+    });
+  };
+
   const handleUpdateScene = (sceneId: string, patch: Partial<MovieScene>) => {
     const next = movieScenes.map((s) => (s.id === sceneId ? { ...s, ...patch } : s));
     onUpdateReel({ ...activeReel, movieScenes: next });
@@ -2984,6 +3104,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
             audioEnergy={audioEnergy}
             audioFormantRef={audioFormantRef}
             expressionOverride={expressionOverride}
+            previewAnimClip={previewAnimClip}
             deliveryMode={deliveryMode}
             movieScene={rigDrawerOpen && drawerSoloPreview ? null : activeMovieInfo?.scene || null}
             movieSceneIndex={activeMovieInfo?.index || 0}
@@ -2992,6 +3113,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
             aspectMode={aspectMode}
             renderQuality={renderQuality}
             cinematicFx={cinematicFx}
+            studioLighting={studioLighting}
             autoSfx={autoMovieAudio && !audioMix.muted}
             sfxCues={audioMix.muted ? undefined : activeReel.sfxCues}
             externalAvatarFile={externalAvatarFile}
@@ -3099,6 +3221,15 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
             })}
           </div>
         </div>
+
+        {/* Cinematic Studio Lighting Presets & Custom Key/Fill/Rim Control Panel */}
+        <StudioLightingPanel
+          value={studioLighting}
+          onChange={updateStudioLighting}
+          className={`mx-auto w-full ${
+            aspectMode === 'cinema' ? 'max-w-[540px]' : 'max-w-[380px]'
+          }`}
+        />
 
         {/* Interactive Facial Expression Picker */}
         <div
@@ -4043,12 +4174,16 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                 avatar={activeReel.avatar}
                 sceneCount={movieScenes.length}
                 savedAvatars={savedCustomAvatars}
+                existingAvatars={existingAvatarSignatures}
+                previewAnimClip={previewAnimClip}
+                onPreviewAnimClip={setPreviewAnimClip}
+                onUpdateGeneratedBlueprint={(next) =>
+                  handleUpdateGeneratedBlueprint(activeReel.avatar.id, next)
+                }
                 onApplyConvertedAvatar={(patch, dnaLabel, source) =>
                   handleApplyConvertedAvatar(patch, dnaLabel, source, false)
                 }
-                onUpdatePortrait={(portrait) =>
-                  handleUpdateCharacterOverride(activeReel.avatar.id, { portrait })
-                }
+                onUpdatePortrait={handleUpdateActivePortrait}
                 onUseInAllScenes={() => handleSetLeadAllScenes(activeReel.avatar.id)}
                 onSelectSavedAvatar={handleSelectSavedAvatar}
                 onDeleteSavedAvatar={handleDeleteSavedAvatar}
@@ -4176,6 +4311,106 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                   <span className="font-mono text-slate-400">GEMINI_API_KEY</span> in Settings → Secrets.
                 </p>
               </div>
+
+              {savedCustomAvatars.length > 0 && (
+                <div className="rounded-xl border border-emerald-500/25 bg-[#101820] p-3.5">
+                  <div className="mb-2.5 flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-white">
+                      My Saved Human 3D Avatars
+                    </h3>
+                    <span className="font-mono text-[11px] tabular-nums text-emerald-300">
+                      {savedCustomAvatars.length} saved
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {savedCustomAvatars.map((item) => {
+                      const isActive = Boolean(
+                        !externalAvatarInfo &&
+                          ((item.patch.generatedBlueprint?.id &&
+                            activeReel.avatar.generatedBlueprint?.id ===
+                              item.patch.generatedBlueprint.id) ||
+                            (item.patch.portrait?.dataUrl &&
+                              activeReel.avatar.portrait?.dataUrl === item.patch.portrait.dataUrl))
+                      );
+                      const thumb = item.patch.portrait?.dataUrl;
+                      return (
+                        <div
+                          key={item.id}
+                          className={`group flex items-center gap-3 rounded-xl border p-2.5 transition-colors ${
+                            isActive
+                              ? 'border-[#E5484D] bg-[#E5484D]/10'
+                              : 'border-white/10 bg-[#151E2A] hover:border-white/25'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSelectSavedAvatar(item)}
+                            className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                          >
+                            {thumb ? (
+                              <img
+                                src={thumb}
+                                alt={item.label}
+                                className="h-12 w-12 shrink-0 rounded-lg border border-white/15 object-cover"
+                              />
+                            ) : (
+                              <span
+                                className="h-12 w-12 shrink-0 rounded-lg border border-white/15"
+                                style={{
+                                  backgroundColor: item.patch.primaryColor || '#2563EB',
+                                }}
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate font-display text-xs font-semibold text-white">
+                                  {item.label}
+                                </span>
+                                {isActive && (
+                                  <span className="rounded bg-[#E5484D]/25 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[#FCA5A5]">
+                                    Active
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-400">
+                                <span className="truncate">
+                                  {item.patch.generatedBlueprint
+                                    ? `${item.patch.generatedBlueprint.headStyle.hairStyle.replace(/_/g, ' ')} · ${item.patch.generatedBlueprint.outfitStyle.torso.replace(/_/g, ' ')}`
+                                    : 'Human 3D'}
+                                </span>
+                                <span className="inline-flex items-center gap-1">
+                                  {[
+                                    item.patch.skinTone,
+                                    item.patch.hairColor,
+                                    item.patch.primaryColor,
+                                  ]
+                                    .filter(Boolean)
+                                    .map((hex, idx) => (
+                                      <span
+                                        key={`${item.id}-${idx}`}
+                                        style={{ backgroundColor: hex }}
+                                        className="h-2.5 w-2.5 rounded-full ring-1 ring-white/20"
+                                      />
+                                    ))}
+                                </span>
+                              </div>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSavedAvatar(item.id)}
+                            aria-label={`Delete ${item.label}`}
+                            title="Delete saved avatar"
+                            className="shrink-0 rounded-lg border border-white/10 bg-[#1A2432] p-1.5 text-slate-400 opacity-80 transition-colors hover:border-[#E5484D]/50 hover:text-[#FCA5A5] group-hover:opacity-100"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div>
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -4311,7 +4546,11 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                 ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {filteredAvatarPresets.map((preset) => {
-                    const active = !externalAvatarInfo && activeReel.avatar.id === preset.id;
+                    const active =
+                      !externalAvatarInfo &&
+                      !activeReel.avatar.generatedBlueprint &&
+                      !activeReel.avatar.portrait &&
+                      activeReel.avatar.id === preset.id;
                     return (
                       <button
                         key={preset.id}
@@ -4322,6 +4561,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                             setExternalAvatarInfo(null);
                             setExternalAvatarFlip(false);
                           }
+                          setPreviewAnimClip(null);
                           const savedTone = resolveCharacterVoiceTone(activeReel.avatar, preset.id);
                           const savedCustom = activeReel.characterOverrides?.[preset.id];
                           onUpdateReel({
@@ -4330,6 +4570,8 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                               ...preset.defaults,
                               ...(savedCustom || {}),
                               id: preset.id,
+                              generatedBlueprint: undefined,
+                              portrait: undefined,
                               stage: activeReel.avatar.stage,
                               camera: activeReel.avatar.camera,
                               characterVoiceTones: activeReel.avatar.characterVoiceTones,
@@ -4713,6 +4955,12 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                       </button>
                     );
                   })}
+                </div>
+                <div className="mt-4">
+                  <StudioLightingPanel
+                    value={studioLighting}
+                    onChange={updateStudioLighting}
+                  />
                 </div>
               </div>
 
@@ -5241,14 +5489,21 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         onSwapCastAcrossScenes={handleSwapCastAcrossScenes}
         onUpdateScene={handleUpdateScene}
         onJumpToScene={handleJumpToScene}
-        onApplyConvertedAvatar={(patch) =>
+        onApplyConvertedAvatar={(patch, dnaLabel, source) =>
           handleApplyConvertedAvatar(
             patch,
-            patch.portrait?.label || 'Custom 3D Avatar',
-            'local_palette',
+            dnaLabel || patch.generatedBlueprint?.name || patch.portrait?.label || 'Custom 3D Avatar',
+            source || patch.generatedBlueprint?.source || 'local_palette',
             false
           )
         }
+        savedAvatars={savedCustomAvatars}
+        existingAvatars={existingAvatarSignatures}
+        onSelectSavedAvatar={handleSelectSavedAvatar}
+        onDeleteSavedAvatar={handleDeleteSavedAvatar}
+        previewAnimClip={previewAnimClip}
+        onPreviewAnimClip={setPreviewAnimClip}
+        onUpdateGeneratedBlueprint={handleUpdateGeneratedBlueprint}
         onNotify={onNotify}
       />
     </div>

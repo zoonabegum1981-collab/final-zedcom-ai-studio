@@ -134,6 +134,34 @@ export interface SceneLightingConfig {
   rimColor?: string;
 }
 
+export type StudioLightingPresetId =
+  | 'three_point'
+  | 'rembrandt'
+  | 'butterfly'
+  | 'golden_hour'
+  | 'cyber_neon'
+  | 'moonlit_noir'
+  | 'soft_beauty'
+  | 'sunset_rim'
+  | 'custom';
+
+export interface StudioLightChannel {
+  color: string;
+  intensity: number; // 0 to 3.2
+  azimuthDeg: number; // -180 to 180 (0 = front camera axis, + = right, - = left)
+  elevationDeg: number; // -15 to 85
+}
+
+export interface StudioLightingConfig {
+  enabled: boolean;
+  presetId: StudioLightingPresetId;
+  exposure: number; // 0.65 to 1.45
+  ambientIntensity: number; // 0.1 to 1.6
+  key: StudioLightChannel;
+  fill: StudioLightChannel;
+  rim: StudioLightChannel;
+}
+
 export interface SceneCameraKeyframe {
   camera: CameraPreset;
   zoomOffset: number; // -0.6 (closer) to +0.8 (wider)
@@ -201,6 +229,207 @@ export interface AvatarPortraitConfig {
   label?: string;
 }
 
+export type GeneratedAvatarArchetype =
+  | 'humanoid'
+  | 'stylized_hero'
+  | 'cyber_mech'
+  | 'chibi_mascot'
+  | 'fantasy_mage'
+  | 'royal_warrior'
+  | 'forest_spirit'
+  | 'street_artist';
+
+export type GeneratedAvatarSurfaceFinish =
+  | 'organic_skin'
+  | 'matte_vinyl'
+  | 'porcelain'
+  | 'brushed_metal'
+  | 'carbon_mech'
+  | 'velvet_fur'
+  | 'crystal';
+
+export type GeneratedAvatarHeadShape =
+  | 'oval'
+  | 'round'
+  | 'sculpted_jaw'
+  | 'mech_helmet'
+  | 'visor_bot'
+  | 'chibi_squish';
+
+export type GeneratedAvatarHairStyle =
+  | 'none'
+  | 'spiky'
+  | 'long_flow'
+  | 'ponytail'
+  | 'bob'
+  | 'mohawk'
+  | 'curly_afro'
+  | 'twin_buns'
+  | 'swept_hero';
+
+export type GeneratedAvatarEyeStyle =
+  | 'realistic'
+  | 'anime_glow'
+  | 'visor_bar'
+  | 'cyclops_lens'
+  | 'sparkle_round';
+
+export type GeneratedAvatarHeadgear =
+  | 'none'
+  | 'crown'
+  | 'halo'
+  | 'horns'
+  | 'cat_ears'
+  | 'rabbit_ears'
+  | 'fox_ears'
+  | 'antennae'
+  | 'wizard_hat'
+  | 'cyber_headphones'
+  | 'sunglasses'
+  | 'visor_glasses'
+  | 'beanie'
+  | 'samurai_crest';
+
+export type GeneratedAvatarTorsoStyle =
+  | 'hoodie'
+  | 'armor_plate'
+  | 'long_coat'
+  | 'robe_tunic'
+  | 'sci_fi_suit'
+  | 'sweater_vest'
+  | 'kimono'
+  | 'bomber_jacket';
+
+export type GeneratedAvatarBottomStyle =
+  | 'shorts'
+  | 'pants'
+  | 'pleated_skirt'
+  | 'trench_tails'
+  | 'armored_greaves'
+  | 'robe_hem';
+
+export type GeneratedAvatarCollarStyle =
+  | 'none'
+  | 'scarf'
+  | 'high_collar'
+  | 'cape_clasp'
+  | 'bow_tie'
+  | 'glow_ring';
+
+export type GeneratedAvatarBackAttachment =
+  | 'none'
+  | 'cape'
+  | 'angel_wings'
+  | 'bat_wings'
+  | 'cyber_wings'
+  | 'jetpack'
+  | 'backpack'
+  | 'tail_fluffy'
+  | 'tail_cyber'
+  | 'floating_halo_rings'
+  | 'katana_sheath';
+
+export type GeneratedAvatarHandProp =
+  | 'none'
+  | 'magic_staff'
+  | 'energy_blade'
+  | 'studio_mic'
+  | 'holo_tablet'
+  | 'floating_orb'
+  | 'umbrella'
+  | 'guitar';
+
+export type GeneratedAvatarCompanion =
+  | 'none'
+  | 'floating_drone'
+  | 'glow_spirit'
+  | 'orbit_crystals';
+
+export type GeneratedAvatarAnimClip =
+  | 'idle_hero'
+  | 'wave_greet'
+  | 'walk_stride'
+  | 'bounce_groove'
+  | 'power_pose'
+  | 'magic_cast'
+  | 'fly_hover'
+  | 'dance_pop'
+  | 'martial_ready'
+  | 'laugh_cheer'
+  | 'think_nod'
+  | 'look_scan';
+
+export type GeneratedAvatarBobStyle = 'calm' | 'bouncy' | 'heroic' | 'floaty' | 'robotic';
+
+export type GeneratedAvatarPersonality =
+  | 'heroic'
+  | 'playful'
+  | 'mystic'
+  | 'robotic'
+  | 'cool'
+  | 'cheerful'
+  | 'fierce';
+
+export interface GeneratedAvatarBlueprint {
+  id: string;
+  name: string;
+  description: string;
+  source: 'ai_vision' | 'local_palette';
+  archetype: GeneratedAvatarArchetype;
+  faceOverlayMode: 'sculpted_3d' | 'photo_hybrid';
+  proportions: {
+    heightScale: number;
+    headScale: number;
+    shoulderWidth: number;
+    torsoWidth: number;
+    limbThickness: number;
+    armLength: number;
+    legLength: number;
+  };
+  surface: {
+    finish: GeneratedAvatarSurfaceFinish;
+    roughnessBias: number;
+    metalness: number;
+    emissiveColor: string;
+    emissiveStrength: number;
+  };
+  palette: {
+    skin: string;
+    primary: string;
+    secondary: string;
+    accent: string;
+    hair: string;
+    eyes: string;
+    footwear: string;
+  };
+  headStyle: {
+    shape: GeneratedAvatarHeadShape;
+    hairStyle: GeneratedAvatarHairStyle;
+    eyeStyle: GeneratedAvatarEyeStyle;
+    headgear: GeneratedAvatarHeadgear;
+  };
+  outfitStyle: {
+    torso: GeneratedAvatarTorsoStyle;
+    bottom: GeneratedAvatarBottomStyle;
+    collar: GeneratedAvatarCollarStyle;
+  };
+  backAttachment: GeneratedAvatarBackAttachment;
+  handProp: GeneratedAvatarHandProp;
+  companion: GeneratedAvatarCompanion;
+  animationProfile: {
+    defaultClip: GeneratedAvatarAnimClip;
+    energy: number;
+    swaySpeed: number;
+    hoverHeight: number;
+    wingBeat: boolean;
+    capeBillow: boolean;
+    tailWag: boolean;
+    bobStyle: GeneratedAvatarBobStyle;
+    personality: GeneratedAvatarPersonality;
+  };
+  signatureColors: string[];
+}
+
 export interface AvatarConfig {
   id: AvatarId;
   primaryColor: string;
@@ -226,6 +455,7 @@ export interface AvatarConfig {
   hairGloss?: number; // 0 to 1
   eyeSparkle?: number; // 0 to 1
   portrait?: AvatarPortraitConfig;
+  generatedBlueprint?: GeneratedAvatarBlueprint;
 }
 
 export type AvatarRigOverride = Partial<
@@ -245,6 +475,7 @@ export type AvatarRigOverride = Partial<
     | 'eyeSparkle'
     | 'gestureIntensity'
     | 'portrait'
+    | 'generatedBlueprint'
   >
 >;
 
@@ -346,6 +577,7 @@ export interface ReelProject {
   deliveryMode?: DeliveryMode;
   movieScenes?: MovieScene[];
   cinematicFx?: CinematicFxConfig;
+  studioLighting?: StudioLightingConfig;
   storyPlot?: StoryPlotOutline;
   autoGenerated?: boolean;
   thumbnailDataUrl?: string;

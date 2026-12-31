@@ -39,6 +39,10 @@ export interface AvatarRig {
   eyebrows: THREE.Object3D[];
   nostrilWings?: THREE.Mesh[];
   cheekNodes?: THREE.Mesh[];
+  mouthCornerNodes?: THREE.Mesh[];
+  nasolabialNodes?: THREE.Mesh[];
+  glabellaCrease?: THREE.Mesh;
+  foreheadLines?: THREE.Mesh[];
   tearDrops?: THREE.Mesh[];
   hairGroup?: THREE.Group;
   mouthRestY?: number;
@@ -68,11 +72,182 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
+ * Builds ultra-subtle feathered micro-expression crease overlays (glabella frown furrows,
+ * forehead surprise/worry lines, and nasolabial smile folds) that conform to the sculpted
+ * head surface and start strictly at opacity: 0 so resting faces stay velvety smooth.
+ */
+export function createMicroExpressionOverlays(
+  headPivot: THREE.Group,
+  sampleZ: (x: number, y: number, radius?: number) => number,
+  skinToneHex: string,
+  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
+  trackMat: <T extends THREE.Material>(m: T) => T,
+  disposables: Array<{ dispose: () => void }>
+): {
+  glabellaCrease: THREE.Mesh;
+  foreheadLines: THREE.Mesh[];
+  nasolabialNodes: THREE.Mesh[];
+} {
+  const creaseColor = new THREE.Color(skinToneHex).lerp(new THREE.Color('#3A1B16'), 0.62);
+
+  // Paired soft vertical glabella furrow alpha map (single draw call)
+  const glabellaCanvas = document.createElement('canvas');
+  glabellaCanvas.width = 64;
+  glabellaCanvas.height = 64;
+  const gCtx = glabellaCanvas.getContext('2d');
+  if (gCtx) {
+    gCtx.fillStyle = '#000000';
+    gCtx.fillRect(0, 0, 64, 64);
+    for (const gx of [23, 41]) {
+      const grad = gCtx.createRadialGradient(gx, 32, 1, gx, 32, 12);
+      grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+      grad.addColorStop(0.55, 'rgba(255,255,255,0.42)');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      gCtx.save();
+      gCtx.translate(gx, 32);
+      gCtx.scale(0.36, 1.5);
+      gCtx.translate(-gx, -32);
+      gCtx.fillStyle = grad;
+      gCtx.fillRect(0, 0, 64, 64);
+      gCtx.restore();
+    }
+  }
+  const glabellaAlpha = new THREE.CanvasTexture(glabellaCanvas);
+  disposables.push(glabellaAlpha);
+
+  const glabellaMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: creaseColor,
+      alphaMap: glabellaAlpha,
+      roughness: 0.92,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    })
+  );
+  const glabellaGeo = trackGeo(new THREE.PlaneGeometry(0.036, 0.038, 6, 4));
+  const gPos = glabellaGeo.attributes.position as THREE.BufferAttribute;
+  const gY = 0.056;
+  for (let i = 0; i < gPos.count; i++) {
+    const lx = gPos.getX(i);
+    const ly = gPos.getY(i);
+    gPos.setZ(i, sampleZ(lx, gY + ly, 0.014) + 0.0022);
+  }
+  glabellaGeo.computeVertexNormals();
+  const glabellaCrease = new THREE.Mesh(glabellaGeo, glabellaMat);
+  glabellaCrease.position.set(0, gY, 0);
+  glabellaCrease.renderOrder = 3;
+  headPivot.add(glabellaCrease);
+
+  // Feathered horizontal strip alpha map for forehead lines & nasolabial folds
+  const stripCanvas = document.createElement('canvas');
+  stripCanvas.width = 128;
+  stripCanvas.height = 32;
+  const sCtx = stripCanvas.getContext('2d');
+  if (sCtx) {
+    sCtx.fillStyle = '#000000';
+    sCtx.fillRect(0, 0, 128, 32);
+    const hGrad = sCtx.createRadialGradient(64, 16, 4, 64, 16, 62);
+    hGrad.addColorStop(0, 'rgba(255,255,255,0.92)');
+    hGrad.addColorStop(0.6, 'rgba(255,255,255,0.45)');
+    hGrad.addColorStop(1, 'rgba(0,0,0,0)');
+    sCtx.save();
+    sCtx.translate(64, 16);
+    sCtx.scale(1.0, 0.28);
+    sCtx.translate(-64, -16);
+    sCtx.fillStyle = hGrad;
+    sCtx.fillRect(0, 0, 128, 32);
+    sCtx.restore();
+  }
+  const stripAlpha = new THREE.CanvasTexture(stripCanvas);
+  disposables.push(stripAlpha);
+
+  const foreheadMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: creaseColor,
+      alphaMap: stripAlpha,
+      roughness: 0.92,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    })
+  );
+  const foreheadLines: THREE.Mesh[] = [];
+  for (const spec of [
+    { y: 0.094, w: 0.148, h: 0.015, arch: 0.0045 },
+    { y: 0.112, w: 0.124, h: 0.013, arch: 0.0038 },
+  ]) {
+    const fGeo = trackGeo(new THREE.PlaneGeometry(spec.w, spec.h, 14, 2));
+    const fPos = fGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < fPos.count; i++) {
+      const lx = fPos.getX(i);
+      const nx = lx / (spec.w * 0.5);
+      const archY = Math.cos(nx * Math.PI * 0.5) * spec.arch;
+      const ly = fPos.getY(i) + archY;
+      fPos.setY(i, ly);
+      fPos.setZ(i, sampleZ(lx, spec.y + ly, 0.018) + 0.0022);
+    }
+    fGeo.computeVertexNormals();
+    const lineMesh = new THREE.Mesh(fGeo, foreheadMat);
+    lineMesh.position.set(0, spec.y, 0);
+    lineMesh.renderOrder = 3;
+    headPivot.add(lineMesh);
+    foreheadLines.push(lineMesh);
+  }
+
+  // Soft curved nasolabial smile-fold strips hugging nose-wing to mouth-corner
+  const nasolabialMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: creaseColor,
+      alphaMap: stripAlpha,
+      roughness: 0.92,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    })
+  );
+  const nasolabialNodes: THREE.Mesh[] = [];
+  for (const side of [-1, 1] as const) {
+    const nGeo = trackGeo(new THREE.PlaneGeometry(0.052, 0.016, 10, 2));
+    const nPos = nGeo.attributes.position as THREE.BufferAttribute;
+    const baseCx = side * 0.044;
+    const baseCy = -0.072;
+    for (let i = 0; i < nPos.count; i++) {
+      const lx = nPos.getX(i);
+      const ly = nPos.getY(i);
+      // Angle downward & outward from nostril wing to mouth corner
+      const ang = side * -0.96;
+      const rx = lx * Math.cos(ang) - ly * Math.sin(ang);
+      const ry = lx * Math.sin(ang) + ly * Math.cos(ang);
+      const wx = baseCx + rx;
+      const wy = baseCy + ry;
+      nPos.setX(i, wx);
+      nPos.setY(i, wy);
+      nPos.setZ(i, sampleZ(wx, wy, 0.016) + 0.002);
+    }
+    nGeo.computeVertexNormals();
+    const fold = new THREE.Mesh(nGeo, nasolabialMat);
+    fold.renderOrder = 3;
+    fold.userData = { side, restX: 0, restY: 0 };
+    headPivot.add(fold);
+    nasolabialNodes.push(fold);
+  }
+
+  return { glabellaCrease, foreheadLines, nasolabialNodes };
+}
+
+/**
  * Extends a MeshPhysicalMaterial with dual-lobe warm subsurface scattering (SSS)
  * wrap-lighting, backlit Fresnel peach ear/nose glow, and subtle micro-oil grazing
  * specular so human skin reads alive and photographic in close-up 4K renders.
  */
-function applySkinSubsurfaceShader(
+export function applySkinSubsurfaceShader(
   mat: THREE.MeshPhysicalMaterial,
   sssHex = '#FF7B57',
   strength = 0.24
@@ -121,7 +296,7 @@ function applySkinSubsurfaceShader(
  * Extends hair MeshPhysicalMaterial with NaN-safe Kajiya-Kay-inspired dual-lobe
  * anisotropic specular (crisp primary strand highlight + shifted warm secondary lobe).
  */
-function applyHairSheenShader(
+export function applyHairSheenShader(
   mat: THREE.MeshPhysicalMaterial,
   tintHex = '#FFD89C',
   cacheSuffix = 'solid'
@@ -215,12 +390,26 @@ function applyHairSheenShader(
  * jawline & chin, brow ridge/glabella, almond orbital recesses, sculpted nose bridge,
  * philtrum groove, and labiomental crease.
  */
-function createCartoonHeadGeometry(
+export interface HumanFaceMorphVariation {
+  faceWidthMul?: number;
+  faceHeightMul?: number;
+  faceDepthMul?: number;
+  jawWidthMul?: number;
+  cheekboneMul?: number;
+  noseWidthMul?: number;
+  noseBridgeMul?: number;
+  browStrengthMul?: number;
+  chinLengthMul?: number;
+  feminine?: boolean;
+}
+
+export function createCartoonHeadGeometry(
   personaId: AvatarConfig['id'],
-  realismMode: AvatarConfig['realismMode'] = 'human'
+  realismMode: AvatarConfig['realismMode'] = 'human',
+  morph?: HumanFaceMorphVariation
 ): THREE.BufferGeometry {
   const humanAmt = realismMode === 'human' ? 1.0 : realismMode === 'balanced' ? 0.5 : 0.0;
-  const isGirl = personaId === 'mina';
+  const isGirl = morph?.feminine !== undefined ? morph.feminine : personaId === 'mina';
   // 128x96 delivers silky-smooth jaw, cheekbone, orbital, and nose silhouettes even in face close-ups
   const geo = new THREE.SphereGeometry(1, 128, 96);
   // Align UV u=0.5 forward along +Z so blush/freckles/pores/hairline line up cleanly
@@ -234,9 +423,18 @@ function createCartoonHeadGeometry(
   const isKai = personaId === 'kai';
   const isRex = personaId === 'rex';
 
-  const wScale = (isGirl ? 0.208 : isRex ? 0.22 : isKai ? 0.214 : 0.218) * (1 - humanAmt * 0.175);
-  const hScale = (isGirl ? 0.204 : isKai ? 0.209 : 0.211) * (1 + humanAmt * 0.13);
-  const dScale = (isGirl ? 0.198 : 0.203) * (1 + humanAmt * 0.065);
+  const wScale =
+    (isGirl ? 0.208 : isRex ? 0.22 : isKai ? 0.214 : 0.218) *
+    (1 - humanAmt * 0.175) *
+    (morph?.faceWidthMul ?? 1);
+  const hScale =
+    (isGirl ? 0.204 : isKai ? 0.209 : 0.211) *
+    (1 + humanAmt * 0.13) *
+    (morph?.faceHeightMul ?? 1);
+  const dScale =
+    (isGirl ? 0.198 : 0.203) *
+    (1 + humanAmt * 0.065) *
+    (morph?.faceDepthMul ?? 1);
 
   for (let i = 0; i < pos.count; i++) {
     v.fromBufferAttribute(pos, i);
@@ -269,10 +467,10 @@ function createCartoonHeadGeometry(
       if (humanAmt > 0) {
         // High sculpted cheekbone arch — higher & finer on Ananya, sharp & athletic on Aarav/Rohan
         const zygoY = isGirl ? 0.045 : 0.07;
-        const zygoAmt = isGirl ? 0.0122 : isNova ? 0.011 : isKai ? 0.0098 : 0.01;
+        const zygoAmt = (isGirl ? 0.0122 : isNova ? 0.011 : isKai ? 0.0098 : 0.01) * (morph?.cheekboneMul ?? 1);
         const zygo = gauss2(ax - 0.535, ny + zygoY, 0.21, 0.125) * smoothstep(-0.12, 0.58, nz);
         x += Math.sign(nx) * zygo * zygoAmt * humanAmt;
-        z += zygo * (isGirl ? 0.0135 : 0.012) * humanAmt;
+        z += zygo * (isGirl ? 0.0135 : 0.012) * (morph?.cheekboneMul ?? 1) * humanAmt;
         // Soft buccal hollow beneath cheekbones for mature sculpted structure
         const buccalAmt = isGirl ? 0.0085 : isNova ? 0.0125 : isKai ? 0.011 : 0.0095;
         const buccal = gauss2(ax - 0.55, ny + 0.35, 0.19, 0.16) * smoothstep(-0.1, 0.5, nz);
@@ -284,12 +482,13 @@ function createCartoonHeadGeometry(
     // Defined human mandible jawline & chin taper distinct per character
     if (ny < -0.26) {
       const chinT = Math.min(1, (-0.26 - ny) / 0.74);
-      const jawTaper = (isGirl ? 0.51 : isKai ? 0.43 : isRex ? 0.36 : 0.39) * humanAmt + 0.38 * (1 - humanAmt);
-      x *= 1 - Math.pow(chinT, 1.3 + humanAmt * (isGirl ? 0.18 : 0.26)) * jawTaper;
+      const baseJawTaper = isGirl ? 0.51 : isKai ? 0.43 : isRex ? 0.36 : 0.39;
+      const jawTaper = (baseJawTaper * (morph?.jawWidthMul ? 2 - morph.jawWidthMul : 1)) * humanAmt + 0.38 * (1 - humanAmt);
+      x *= 1 - Math.pow(chinT, 1.3 + humanAmt * (isGirl ? 0.18 : 0.26)) * THREE.MathUtils.clamp(jawTaper, 0.28, 0.62);
       // Defined jaw corners (gonion) on male human faces; softer feminine angle on Ananya
       if (humanAmt > 0) {
         const gonion = gauss2(ax - 0.61, ny + 0.44, 0.145, 0.115) * smoothstep(-0.42, 0.12, nz);
-        const gonionAmt = isGirl ? 0.004 : isNova ? 0.0145 : isRex ? 0.013 : 0.0105;
+        const gonionAmt = (isGirl ? 0.004 : isNova ? 0.0145 : isRex ? 0.013 : 0.0105) * (morph?.jawWidthMul ?? 1);
         x += Math.sign(nx) * gonion * gonionAmt * humanAmt;
       }
       y += Math.pow(chinT, 1.65) * (0.028 * (1 - humanAmt * 0.72));
@@ -305,10 +504,10 @@ function createCartoonHeadGeometry(
 
       // Brow ridge & glabella contour framing orbital sockets
       const brow = gauss2(ax - 0.28, ny - 0.25, 0.26, 0.072) * front;
-      z += brow * (0.008 + humanAmt * (isGirl ? 0.006 : isNova ? 0.014 : isRex ? 0.013 : 0.0115));
+      z += brow * (0.008 + humanAmt * (isGirl ? 0.006 : isNova ? 0.014 : isRex ? 0.013 : 0.0115) * (morph?.browStrengthMul ?? 1));
       if (humanAmt > 0) {
         const glabella = gauss2(nx, ny - 0.21, 0.088, 0.052) * front;
-        z += glabella * (isGirl ? 0.0028 : 0.0065) * humanAmt;
+        z += glabella * (isGirl ? 0.0028 : 0.0065) * (morph?.browStrengthMul ?? 1) * humanAmt;
       }
 
       // Deeper almond orbital recesses to cradle realistic eyes cleanly inside skull
@@ -322,13 +521,13 @@ function createCartoonHeadGeometry(
       }
 
       // Sculpted human nose — slimmer refined bridge on Ananya, strong straight bridge on Aarav/Rohan/Kabir
-      const noseW = isGirl ? 0.044 : isRex ? 0.036 : 0.04;
+      const noseW = (isGirl ? 0.044 : isRex ? 0.036 : 0.04) / Math.max(0.82, Math.min(1.22, morph?.noseWidthMul ?? 1));
       const noseBtn = gauss2(nx, ny + 0.168, 0.094 - humanAmt * noseW, 0.068 - humanAmt * 0.026) * front;
-      z += noseBtn * (isGirl ? 0.046 : 0.051);
+      z += noseBtn * (isGirl ? 0.046 : 0.051) * (morph?.noseBridgeMul ?? 1);
       y -= noseBtn * (0.004 + humanAmt * (isGirl ? 0.007 : 0.0095));
 
       const noseBridge = gauss2(nx, ny + 0.012, 0.066 - humanAmt * (isGirl ? 0.037 : 0.033), 0.1 + humanAmt * 0.058) * front;
-      z += noseBridge * (0.015 + humanAmt * (isGirl ? 0.027 : 0.033));
+      z += noseBridge * (0.015 + humanAmt * (isGirl ? 0.027 : 0.033) * (morph?.noseBridgeMul ?? 1));
 
       if (humanAmt > 0) {
         // Subtle flared nostril wings (alae)
@@ -359,7 +558,7 @@ function createCartoonHeadGeometry(
       // Balanced sculpted human chin projection (slightly more pointed heart-chin on Ananya, square-defined on Aarav)
       const chinW = isGirl ? 0.13 : isNova ? 0.158 : 0.144;
       const chin = gauss2(nx, ny + 0.655, chinW - humanAmt * 0.022, 0.112) * front;
-      z += chin * (0.014 + humanAmt * (isNova ? 0.0175 : 0.0155));
+      z += chin * (0.014 + humanAmt * (isNova ? 0.0175 : 0.0155)) * (morph?.chinLengthMul ?? 1);
     }
 
     pos.setXYZ(i, x, y, z);
@@ -379,7 +578,7 @@ function createCartoonHeadGeometry(
 /**
  * Generates a snug contoured hair volume shell derived directly from the cartoon head mesh.
  */
-function createCartoonHairShell(
+export function createCartoonHairShell(
   headGeo: THREE.BufferGeometry,
   personaId: AvatarConfig['id']
 ): THREE.BufferGeometry {
@@ -428,7 +627,7 @@ function createCartoonHairShell(
 /**
  * Queries deformed head BufferGeometry for frontmost Z near (x, y).
  */
-function sampleHeadSurfaceZ(geo: THREE.BufferGeometry, x: number, y: number, radius = 0.025): number {
+export function sampleHeadSurfaceZ(geo: THREE.BufferGeometry, x: number, y: number, radius = 0.025): number {
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const r2 = radius * radius;
   let maxZ = -Infinity;
@@ -448,7 +647,7 @@ function sampleHeadSurfaceZ(geo: THREE.BufferGeometry, x: number, y: number, rad
  * Sculpts a smooth tapered curved cartoon hair spike / wave tuft along a 3D Catmull-Rom curve.
  * Uses a plump root tapering to a crisp animated-film tip!
  */
-function buildSculptedTuft(
+export function buildSculptedTuft(
   points: THREE.Vector3[],
   baseRadius: number,
   tipTaper = 0.06,
@@ -494,7 +693,7 @@ function buildSculptedTuft(
  * with root-to-tip UVs (v=1 dark root, v=0 feathered alpha-cutout tip) and cross-sectional
  * curvature so light wraps organically across layered silky wisps.
  */
-function buildHumanHairCard(
+export function buildHumanHairCard(
   points: THREE.Vector3[],
   widthBase: number,
   widthTip = widthBase * 0.72,
@@ -585,7 +784,7 @@ function buildHumanHairCard(
  * Generates a realistic 3D tapered coiled curl lock with longitudinal root-to-tip UVs
  * so high-resolution hair strand textures wrap smoothly around every ringlet.
  */
-function buildCurlLock(
+export function buildCurlLock(
   root: THREE.Vector3,
   outDir: THREE.Vector3,
   length: number,
@@ -645,7 +844,7 @@ function buildCurlLock(
 /**
  * Helper to sculpt a plump rounded tube (eyebrows, lashes, lips, jacket trim, hood collar, straps).
  */
-function buildHairLock(
+export function buildHairLock(
   points: THREE.Vector3[],
   radius: number,
   flattenX = 1.0,
@@ -2480,7 +2679,7 @@ export function buildAvatarRig(config: AvatarConfig, maxAnisotropy = 8): AvatarR
       const wing = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.0108 * (0.68 + humanAmt * 0.32), 16, 12)), skinPlainMat);
       wing.scale.set(0.84, 0.74, 1.0);
       wing.position.set(side * 0.014, -0.0465, tipZ - 0.0135);
-      wing.userData = { restX: wing.position.x, side };
+      wing.userData = { restX: wing.position.x, restY: wing.position.y, side };
       headPivot.add(wing);
       nostrilWings.push(wing);
 
@@ -2495,13 +2694,14 @@ export function buildAvatarRig(config: AvatarConfig, maxAnisotropy = 8): AvatarR
   const blushAlphaTex = createSoftRadialBlushTexture();
   disposables.push(blushAlphaTex);
   const cheekNodes: THREE.Mesh[] = [];
+  const baseCheekOpacity = isGirl ? 0.14 : 0.05;
   const cheekBlushMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: plainSkinColor.clone().lerp(new THREE.Color('#D96762'), isGirl ? 0.45 : 0.24),
       alphaMap: blushAlphaTex,
       roughness: 0.82,
       transparent: true,
-      opacity: isGirl ? 0.14 : 0.05,
+      opacity: baseCheekOpacity,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -2516,10 +2716,23 @@ export function buildAvatarRig(config: AvatarConfig, maxAnisotropy = 8): AvatarR
     cheek.rotation.y = side * 0.44;
     cheek.rotation.x = -0.08;
     cheek.renderOrder = 2;
-    cheek.userData = { restY: cy, side };
+    cheek.userData = { restY: cy, side, baseOpacity: baseCheekOpacity };
     headPivot.add(cheek);
     cheekNodes.push(cheek);
   }
+
+  // Subtle dynamic micro-expression crease overlays (opacity 0 at rest, appear only when emoting)
+  const microCreases =
+    humanAmt > 0.2
+      ? createMicroExpressionOverlays(
+          headPivot,
+          (x, y, radius = 0.02) => sampleHeadSurfaceZ(headGeo, x, y, radius),
+          config.skinTone,
+          trackGeo,
+          trackMat,
+          disposables
+        )
+      : null;
 
   // Sculpted anatomical ears (outer helix rim, antihelix fold, recessed concha, tragus & earlobe)
   const earX = (isGirl ? 0.214 : 0.22) * (1 - humanAmt * 0.14) - (humanAmt > 0 ? 0.004 : 0);
@@ -2623,7 +2836,7 @@ export function buildAvatarRig(config: AvatarConfig, maxAnisotropy = 8): AvatarR
       color: '#2A1816',
       roughness: 0.96,
       transparent: true,
-      opacity: 0.1 + humanAmt * 0.06,
+      opacity: 0.075 + humanAmt * 0.035,
       depthWrite: false,
     })
   );
@@ -2709,7 +2922,7 @@ export function buildAvatarRig(config: AvatarConfig, maxAnisotropy = 8): AvatarR
 
     // Animated upper eyelid + sculpted tarsal margin + dense naturally curved fanned eyelashes
     const upperLidPivot = new THREE.Group();
-    upperLidPivot.rotation.x = -0.14;
+    upperLidPivot.rotation.x = -0.08;
 
     const upperLid = new THREE.Mesh(
       trackGeo(new THREE.SphereGeometry(eyeRadius + 0.0032, 48, 28, 0, Math.PI * 2, 0, Math.PI * 0.42)),
@@ -2785,10 +2998,10 @@ export function buildAvatarRig(config: AvatarConfig, maxAnisotropy = 8): AvatarR
       socketGroup.add(lowerWisp);
     }
 
-    // Soft snug lower eyelid rim wrapped in a pivot so smiling raises lower lids (Duchenne crinkle)
+    // Soft snug lower eyelid rim meeting the waterline flush (zero vertical gap!)
     const lowerLidPivot = new THREE.Group();
     const lowerLid = new THREE.Mesh(
-      trackGeo(new THREE.SphereGeometry(eyeRadius + 0.0028, 44, 22, 0, Math.PI * 2, Math.PI * 0.67, Math.PI * 0.33)),
+      trackGeo(new THREE.SphereGeometry(eyeRadius + 0.0028, 44, 22, 0, Math.PI * 2, Math.PI * 0.62, Math.PI * 0.38)),
       eyelidSkinMat
     );
     lowerLidPivot.add(lowerLid);
@@ -2871,10 +3084,10 @@ export function buildAvatarRig(config: AvatarConfig, maxAnisotropy = 8): AvatarR
       new THREE.Vector3(bOuterX, ey + 0.061 - browDrop, bOuterZ),
     ];
     const browBase = new THREE.Mesh(
-      trackGeo(buildSculptedTuft(browPts, isGirl ? 0.0032 : 0.0042, 0.2, 0.34, 8, 22)),
+      trackGeo(buildSculptedTuft(browPts, isGirl ? 0.0024 : 0.0032, 0.18, 0.32, 8, 22)),
       browMat
     );
-    browBase.position.z = -0.0012;
+    browBase.position.z = -0.0014;
     browGroup.add(browBase);
 
     const browCurve = new THREE.CatmullRomCurve3(browPts);
@@ -2952,11 +3165,17 @@ export function buildAvatarRig(config: AvatarConfig, maxAnisotropy = 8): AvatarR
       depthWrite: false,
     })
   );
+  const mouthCornerNodes: THREE.Mesh[] = [];
   for (const side of [-1, 1] as const) {
     const dimple = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.0044, 10, 8)), cornerDimpleMat);
+    const dx = side * (mHalfW - 0.002);
+    const dy = mouthY + 0.0038 - humanAmt * 0.0022;
+    const dz = mCornerZ - 0.0005;
     dimple.scale.set(0.72, 0.52, 0.3);
-    dimple.position.set(side * (mHalfW - 0.002), mouthY + 0.0038 - humanAmt * 0.0022, mCornerZ - 0.0005);
+    dimple.position.set(dx, dy, dz);
+    dimple.userData = { restX: dx, restY: dy, restZ: dz, side };
     headPivot.add(dimple);
+    mouthCornerNodes.push(dimple);
   }
 
   // Subtle dark lip-parting shadow crease along the closed seam (hidden while talking!)
@@ -3703,8 +3922,8 @@ export function buildAvatarRig(config: AvatarConfig, maxAnisotropy = 8): AvatarR
     skinMat.clearcoat = finishPreset.coat;
     skinMat.clearcoatRoughness = finishPreset.coatRough;
     skinMat.sheen = finishPreset.sheen;
-    skinMat.normalScale.set(0.12 + detail * 0.44, 0.12 + detail * 0.44);
-    skinMat.aoMapIntensity = 0.62 + detail * 0.32;
+    skinMat.normalScale.set(0.1 + detail * 0.34, 0.1 + detail * 0.34);
+    skinMat.aoMapIntensity = 0.58 + detail * 0.28;
     skinSssUniforms.uSssStrength.value = finishPreset.sssBase + warmth * 0.24;
     skinSssUniforms.uSssColor.value.set(finishPreset.sssTint);
 
@@ -3741,7 +3960,8 @@ export function buildAvatarRig(config: AvatarConfig, maxAnisotropy = 8): AvatarR
     headPivot,
     (x, y, radius = 0.02) => sampleHeadSurfaceZ(headGeo, x, y, radius),
     config.portrait,
-    config.skinTone
+    config.skinTone,
+    maxAnisotropy
   );
 
   const syncProceduralFaceVisibility = (portrait: AvatarPortraitConfig | undefined) => {
@@ -3768,6 +3988,18 @@ export function buildAvatarRig(config: AvatarConfig, maxAnisotropy = 8): AvatarR
     nostrilWings?.forEach((p) => {
       p.visible = !hideProcedural;
     });
+    mouthCornerNodes.forEach((p) => {
+      p.visible = !hideProcedural;
+    });
+    if (microCreases) {
+      microCreases.glabellaCrease.visible = !hideProcedural;
+      microCreases.foreheadLines.forEach((p) => {
+        p.visible = !hideProcedural;
+      });
+      microCreases.nasolabialNodes.forEach((p) => {
+        p.visible = !hideProcedural;
+      });
+    }
     tearDrops?.forEach((p) => {
       p.visible = !hideProcedural;
     });
@@ -3808,6 +4040,10 @@ export function buildAvatarRig(config: AvatarConfig, maxAnisotropy = 8): AvatarR
     eyebrows,
     nostrilWings,
     cheekNodes,
+    mouthCornerNodes,
+    nasolabialNodes: microCreases?.nasolabialNodes,
+    glabellaCrease: microCreases?.glabellaCrease,
+    foreheadLines: microCreases?.foreheadLines,
     tearDrops,
     hairGroup,
     mouthRestY: mouthY,

@@ -74,6 +74,26 @@ export interface FacialExpressionState {
   headEmoteX: number;
   headEmoteY: number;
   headEmoteZ: number;
+  /** AU9/AU10 subtle upper lip raise (sneer/passion/laugh/shout) */
+  upperLipRaise: number;
+  /** AU17 subtle mentalis chin lift / dimple tension (frown/sad/angry/lip press) */
+  chinRaise: number;
+  /** Subtle lateral jaw swing (mm-scale normalized -1..1) during expressive speech/smirk */
+  jawShiftX: number;
+  /** AU6 orbicularis oculi cheek-squeeze micro-expression */
+  cheekSquint: number;
+  /** AU12/AU15 mouth corner vertical curl (-1 frown .. +1 smile) */
+  mouthCornerPull: number;
+  /** AU4 inward brow draw-together weight (0..1) */
+  browDrawIn: number;
+  /** Dynamic forehead/glabella wrinkle tension (0..1) */
+  foreheadTension: number;
+  /** Tight lip funnel pucker distinct from relaxed O rounding (0..1) */
+  lipFunnel: number;
+  /** Contextual blink cadence multiplier (0.7 calm .. 1.6 alert/fear) */
+  blinkRateMul: number;
+  /** Subtle breathing modulation (0..1) for living idle micro-motion */
+  microBreath: number;
   activeExpression: Exclude<FaceExpressionPreset, 'auto'>;
 }
 
@@ -264,24 +284,59 @@ export function computeVisemeWeights(
 }
 
 /**
- * Generates an organic double-blink & natural timing schedule (avoids robotic sine blinks).
+ * Generates an organic human blink cycle with full blinks, occasional quick double-blinks,
+ * natural half-blinks during speech, subtle left/right eyelid asymmetry, gaze-shift &
+ * head-turn reflex blinks, and emotion-modulated blink cadence.
  */
 export interface BlinkControllerState {
   nextBlinkAt: number;
   blinkTimer: number;
-  blinkPhase: 'idle' | 'closing' | 'opening' | 'gap' | 'closing2' | 'opening2';
+  blinkPhase: 'idle' | 'closing' | 'hold' | 'opening' | 'gap' | 'closing2' | 'opening2';
   willDoubleBlink: boolean;
+  /** Peak lid closure for the current blink (1.0 full, 0.45..0.68 micro/half blink) */
+  targetPeak: number;
+  /** Subtle left-vs-right closing time asymmetry (-0.014..0.014s) */
+  asymLag: number;
+  /** Last blink output for left & right eyelids independently */
+  leftWeight: number;
+  rightWeight: number;
+  /** Bell's phenomenon subtle downward eye micro-dip during blink (0..1) */
+  gazeDip: number;
   lastHeadYaw: number;
+  lastGazeX: number;
+  lastGazeY: number;
+  lastSpeaking: boolean;
 }
 
 export function createBlinkState(offsetSec = 0): BlinkControllerState {
   return {
-    nextBlinkAt: 2.1 + offsetSec,
+    nextBlinkAt: 1.9 + offsetSec,
     blinkTimer: 0,
     blinkPhase: 'idle',
     willDoubleBlink: false,
+    targetPeak: 1.0,
+    asymLag: 0,
+    leftWeight: 0,
+    rightWeight: 0,
+    gazeDip: 0,
     lastHeadYaw: 0,
+    lastGazeX: 0,
+    lastGazeY: 0,
+    lastSpeaking: false,
   };
+}
+
+function easeBlinkClose(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  // Fast accelerating orbicularis closure
+  return c * c * (2.4 - 1.4 * c);
+}
+
+function easeBlinkOpen(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  // Smooth decelerating levator lid lift
+  const inv = 1 - c;
+  return 1 - inv * inv * inv;
 }
 
 export function stepBlinkState(
@@ -289,74 +344,141 @@ export function stepBlinkState(
   dt: number,
   elapsed: number,
   headYaw: number,
-  seed = 1
+  seed = 1,
+  options?: {
+    rateMul?: number;
+    speaking?: boolean;
+    gazeX?: number;
+    gazeY?: number;
+    expression?: Exclude<FaceExpressionPreset, 'auto'>;
+  }
 ): number {
-  const closeSpeed = 14.5; // Crisp natural human blink close (~70ms)
-  const openSpeed = 8.2; // Slightly slower soft human lid open (~120ms)
+  const rateMul = Math.max(0.55, Math.min(1.85, options?.rateMul ?? 1.0));
+  const speaking = Boolean(options?.speaking);
+  const gazeX = options?.gazeX ?? state.lastGazeX;
+  const gazeY = options?.gazeY ?? state.lastGazeY;
+  const expr = options?.expression ?? 'neutral';
 
-  // Trigger a natural blink during rapid head turns (vestibulo-ocular reflex)
+  // Real human blink kinematics: ~65-80ms close, ~18ms hold, ~135-175ms soft open
+  const closeDur = expr === 'fear' || expr === 'surprise' ? 0.062 : expr === 'sad' || expr === 'cry' ? 0.11 : 0.074;
+  const holdDur = expr === 'sad' || expr === 'cry' ? 0.045 : 0.02;
+  const openDur = expr === 'fear' || expr === 'surprise' ? 0.115 : expr === 'sad' || expr === 'cry' ? 0.21 : 0.148;
+
   const yawSpeed = dt > 0.001 ? Math.abs(headYaw - state.lastHeadYaw) / dt : 0;
-  state.lastHeadYaw = headYaw;
+  const gazeJump =
+    dt > 0.001 ? Math.hypot(gazeX - state.lastGazeX, gazeY - state.lastGazeY) : 0;
+  const endedPhrase = state.lastSpeaking && !speaking;
 
-  const pseudoRand = () => {
-    const x = Math.sin(elapsed * 12.9898 + seed * 78.233 + state.nextBlinkAt * 43.123) * 43758.5453;
+  state.lastHeadYaw = headYaw;
+  state.lastGazeX = gazeX;
+  state.lastGazeY = gazeY;
+  state.lastSpeaking = speaking;
+
+  const pseudoRand = (salt = 0) => {
+    const x = Math.sin(elapsed * 12.9898 + seed * 78.233 + state.nextBlinkAt * 43.123 + salt * 19.7) * 43758.5453;
     return x - Math.floor(x);
   };
 
+  const scheduleNext = (minSec: number, spanSec: number) => {
+    const base = minSec + pseudoRand(3) * spanSec;
+    state.nextBlinkAt = elapsed + base / rateMul;
+  };
+
+  const startBlink = (allowHalf: boolean) => {
+    state.blinkPhase = 'closing';
+    state.blinkTimer = 0;
+    const r = pseudoRand(1);
+    const isHalf = allowHalf && speaking && r < 0.14;
+    state.targetPeak = isHalf ? 0.48 + pseudoRand(2) * 0.22 : 1.0;
+    state.willDoubleBlink = !isHalf && r > 0.78;
+    state.asymLag = (pseudoRand(4) - 0.5) * 0.016;
+  };
+
+  let raw = 0;
   if (state.blinkPhase === 'idle') {
-    if (elapsed >= state.nextBlinkAt || (yawSpeed > 1.35 && elapsed > state.nextBlinkAt - 1.6)) {
-      state.blinkPhase = 'closing';
-      state.blinkTimer = 0;
-      state.willDoubleBlink = pseudoRand() < 0.22;
+    const reflexTurn = yawSpeed > 1.25 && elapsed > state.nextBlinkAt - 1.5;
+    const reflexSaccade = gazeJump > 0.068 && elapsed > state.nextBlinkAt - 1.2;
+    const phraseBlink = endedPhrase && pseudoRand(5) < 0.42 && elapsed > state.nextBlinkAt - 1.4;
+    if (elapsed >= state.nextBlinkAt || reflexTurn || reflexSaccade || phraseBlink) {
+      startBlink(!reflexTurn);
     }
+    state.leftWeight = 0;
+    state.rightWeight = 0;
+    state.gazeDip = 0;
     return 0;
   }
 
   state.blinkTimer += dt;
   if (state.blinkPhase === 'closing') {
-    const w = Math.min(1, state.blinkTimer * closeSpeed);
-    if (w >= 1) {
+    const u = Math.min(1, state.blinkTimer / closeDur);
+    raw = easeBlinkClose(u) * state.targetPeak;
+    const uL = Math.max(0, Math.min(1, (state.blinkTimer + state.asymLag) / closeDur));
+    const uR = Math.max(0, Math.min(1, (state.blinkTimer - state.asymLag) / closeDur));
+    state.leftWeight = easeBlinkClose(uL) * state.targetPeak;
+    state.rightWeight = easeBlinkClose(uR) * state.targetPeak;
+    if (u >= 1) {
+      state.blinkPhase = state.targetPeak >= 0.9 ? 'hold' : 'opening';
+      state.blinkTimer = 0;
+    }
+  } else if (state.blinkPhase === 'hold') {
+    raw = state.targetPeak;
+    state.leftWeight = state.targetPeak;
+    state.rightWeight = state.targetPeak;
+    if (state.blinkTimer >= holdDur) {
       state.blinkPhase = 'opening';
       state.blinkTimer = 0;
     }
-    return w * w * (3 - 2 * w);
-  }
-  if (state.blinkPhase === 'opening') {
-    const w = Math.max(0, 1 - state.blinkTimer * openSpeed);
-    if (w <= 0) {
+  } else if (state.blinkPhase === 'opening') {
+    const u = Math.min(1, state.blinkTimer / openDur);
+    raw = (1 - easeBlinkOpen(u)) * state.targetPeak;
+    const uL = Math.max(0, Math.min(1, (state.blinkTimer - state.asymLag * 0.7) / openDur));
+    const uR = Math.max(0, Math.min(1, (state.blinkTimer + state.asymLag * 0.7) / openDur));
+    state.leftWeight = (1 - easeBlinkOpen(uL)) * state.targetPeak;
+    state.rightWeight = (1 - easeBlinkOpen(uR)) * state.targetPeak;
+    if (u >= 1) {
       if (state.willDoubleBlink) {
         state.blinkPhase = 'gap';
         state.blinkTimer = 0;
       } else {
         state.blinkPhase = 'idle';
-        state.nextBlinkAt = elapsed + 2.4 + pseudoRand() * 2.9;
+        scheduleNext(2.3, 3.1);
       }
     }
-    return w * w * (3 - 2 * w);
-  }
-  if (state.blinkPhase === 'gap') {
-    if (state.blinkTimer >= 0.085) {
+  } else if (state.blinkPhase === 'gap') {
+    raw = 0.04;
+    state.leftWeight = 0.04;
+    state.rightWeight = 0.04;
+    if (state.blinkTimer >= 0.082) {
       state.blinkPhase = 'closing2';
       state.blinkTimer = 0;
+      state.targetPeak = 0.94;
     }
-    return 0.02;
-  }
-  if (state.blinkPhase === 'closing2') {
-    const w = Math.min(1, state.blinkTimer * (closeSpeed * 1.12));
-    if (w >= 1) {
+  } else if (state.blinkPhase === 'closing2') {
+    const u = Math.min(1, state.blinkTimer / (closeDur * 0.9));
+    raw = easeBlinkClose(u) * state.targetPeak;
+    state.leftWeight = raw;
+    state.rightWeight = raw;
+    if (u >= 1) {
       state.blinkPhase = 'opening2';
       state.blinkTimer = 0;
     }
-    return w;
+  } else {
+    // opening2
+    const u = Math.min(1, state.blinkTimer / (openDur * 0.96));
+    raw = (1 - easeBlinkOpen(u)) * state.targetPeak;
+    state.leftWeight = raw;
+    state.rightWeight = raw;
+    if (u >= 1) {
+      state.blinkPhase = 'idle';
+      state.willDoubleBlink = false;
+      state.targetPeak = 1.0;
+      scheduleNext(2.7, 3.2);
+    }
   }
-  // opening2
-  const w = Math.max(0, 1 - state.blinkTimer * openSpeed);
-  if (w <= 0) {
-    state.blinkPhase = 'idle';
-    state.willDoubleBlink = false;
-    state.nextBlinkAt = elapsed + 2.8 + pseudoRand() * 3.1;
-  }
-  return w;
+
+  // Bell's phenomenon micro eye-dip during peak blink closure
+  state.gazeDip = Math.max(0, Math.min(1, raw * raw));
+  return raw;
 }
 
 /**
@@ -774,6 +896,54 @@ export function computeHumanFacialExpression(params: {
   const finalRound = isSecondary ? 0 : Math.min(1, Math.max(viseme.round, roundBonus));
   const finalPress = isSecondary ? 0 : Math.min(1, Math.max(viseme.closedPress, speaking ? viseme.closedPress : pressBonus));
 
+  // Fine FACS micro-expression channels derived directly from active emotion, speech & breathing
+  const upperLipRaise = Math.max(
+    0,
+    Math.min(
+      1,
+      (activeExpr === 'angry' ? 0.58 : activeExpr === 'shout' ? 0.72 : activeExpr === 'laugh' ? 0.48 : activeExpr === 'smirk' ? 0.32 : activeExpr === 'cry' ? 0.38 : 0) +
+        (speaking ? viseme.wide * 0.16 + pulse * 0.12 : 0)
+    )
+  );
+  const chinRaise = Math.max(
+    0,
+    Math.min(
+      1,
+      (activeExpr === 'frown' ? 0.72 : activeExpr === 'sad' ? 0.58 : activeExpr === 'cry' ? 0.66 : activeExpr === 'angry' ? 0.54 : 0) +
+        finalPress * 0.62
+    )
+  );
+  const jawShiftX = isSecondary
+    ? 0
+    : Math.max(
+        -1,
+        Math.min(
+          1,
+          (activeExpr === 'smirk' ? 0.45 : activeExpr === 'angry' ? -0.18 : 0) +
+            (speaking ? Math.sin(elapsed * 4.7) * 0.18 * (0.3 + finalJaw * 0.7) : Math.sin(elapsed * 0.9) * 0.04)
+        )
+      );
+  const cheekSquint = Math.max(0, Math.min(1, eyeSquint * 0.72 + Math.max(0, smile - 0.35) * 0.65));
+  const mouthCornerPull = Math.max(-1, Math.min(1, smile - frown + smirk * 0.45));
+  const browDrawIn = Math.max(0, Math.min(1, browFurrow * 0.85 + (activeExpr === 'cry' ? 0.35 : 0)));
+  const foreheadTension = Math.max(
+    0,
+    Math.min(1, Math.max(browFurrow * 0.88, Math.max(0, (browLeftLift + browRightLift) * 0.5 - 0.25) * 1.15))
+  );
+  const lipFunnel = isSecondary ? 0 : Math.max(0, Math.min(1, finalRound * (1 - finalJaw * 0.38)));
+  const blinkRateMul =
+    activeExpr === 'fear'
+      ? 1.55
+      : activeExpr === 'angry' || activeExpr === 'shout'
+        ? 1.28
+        : activeExpr === 'surprise'
+          ? 0.72
+          : activeExpr === 'sad' || activeExpr === 'cry'
+            ? 0.78
+            : mood === 'warm' || mood === 'thoughtful'
+              ? 0.88
+              : 1.0;
+
   return {
     jawOpen: finalJaw,
     lipWide: finalWide,
@@ -797,6 +967,16 @@ export function computeHumanFacialExpression(params: {
     headEmoteX,
     headEmoteY,
     headEmoteZ,
+    upperLipRaise,
+    chinRaise,
+    jawShiftX,
+    cheekSquint,
+    mouthCornerPull,
+    browDrawIn,
+    foreheadTension,
+    lipFunnel,
+    blinkRateMul,
+    microBreath: breath,
     activeExpression: activeExpr,
   };
 }

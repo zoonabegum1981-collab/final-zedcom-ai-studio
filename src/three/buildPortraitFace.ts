@@ -5,10 +5,21 @@ import type { AvatarPortraitConfig } from '../types/studio';
 
 export interface PortraitExpressionState {
   blinkAmt: number;
+  blinkLeftAmt?: number;
+  blinkRightAmt?: number;
+  blinkGazeDip?: number;
   jawOpenAmt: number;
   visemeRig?: VisemeRigWeights;
   smile?: number;
   frown?: number;
+  smirk?: number;
+  cheekLift?: number;
+  nostrilFlare?: number;
+  upperLipRaise?: number;
+  chinRaise?: number;
+  jawShiftX?: number;
+  browLift?: number;
+  browFurrow?: number;
   eyeSquint?: number;
   eyeWiden?: number;
   speaking?: boolean;
@@ -33,8 +44,8 @@ function createCurvedFaceShellGeometry(
   sampleSurfaceZ: (x: number, y: number, radius?: number) => number,
   width = 0.34,
   height = 0.42,
-  segX = 36,
-  segY = 36
+  segX = 64,
+  segY = 64
 ): THREE.BufferGeometry {
   const geo = new THREE.PlaneGeometry(width, height, segX, segY);
   const pos = geo.attributes.position as THREE.BufferAttribute;
@@ -46,12 +57,12 @@ function createCurvedFaceShellGeometry(
     const ny = (y + 0.015) / (height * 0.5);
     const radial = Math.min(1.2, Math.sqrt(nx * nx + ny * ny));
     const headZ = sampleSurfaceZ(x, y, 0.02);
-    // Gentle forward relief down the nose bridge & chin for realistic 3D parallax
+    // Gentle forward relief down the nose bridge & chin hugging the sculpted head mesh
     const noseRelief =
       Math.exp(-(x * x) / (2 * 0.028 * 0.028) - ((y + 0.01) * (y + 0.01)) / (2 * 0.055 * 0.055)) *
-      0.016;
-    const edgePull = radial > 0.72 ? (radial - 0.72) * 0.012 : 0;
-    const z = headZ + 0.012 + noseRelief - edgePull;
+      0.007;
+    const edgePull = radial > 0.7 ? (radial - 0.7) * 0.016 : 0;
+    const z = headZ + 0.004 + noseRelief - edgePull;
     pos.setY(i, y);
     pos.setZ(i, z);
   }
@@ -77,6 +88,50 @@ function createSoftPatchTexture(colorHex: string, squashY = 1): THREE.CanvasText
     ctx.beginPath();
     ctx.arc(0, 0, 58, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createEyelidLashTexture(colorHex: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 128, 128);
+    ctx.save();
+    ctx.translate(64, 62);
+    ctx.scale(1, 0.54);
+    const grad = ctx.createRadialGradient(0, 0, 12, 0, 0, 56);
+    grad.addColorStop(0, colorHex);
+    grad.addColorStop(0.68, colorHex);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 58, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Soft curved dark lashline shadow along the closing lower lid edge
+    ctx.save();
+    ctx.strokeStyle = 'rgba(26,16,14,0.68)';
+    ctx.lineWidth = 4.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(22, 68);
+    ctx.quadraticCurveTo(64, 86, 106, 68);
+    ctx.stroke();
+
+    // Subtle upper eyelid crease shadow near top of closing lid
+    ctx.strokeStyle = 'rgba(56,30,24,0.22)';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(28, 42);
+    ctx.quadraticCurveTo(64, 30, 100, 42);
+    ctx.stroke();
     ctx.restore();
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -140,7 +195,8 @@ export function attachPortraitFaceOverlay(
   headPivot: THREE.Group,
   sampleSurfaceZ: (x: number, y: number, radius?: number) => number,
   initialPortrait: AvatarPortraitConfig | undefined,
-  initialSkinTone: string
+  initialSkinTone: string,
+  maxAnisotropy = 8
 ): PortraitFaceController {
   const group = new THREE.Group();
   group.name = 'portrait_face_overlay';
@@ -152,20 +208,23 @@ export function attachPortraitFaceOverlay(
     color: '#FFFFFF',
     roughness: 0.72,
     metalness: 0.0,
-    sheen: 0.22,
+    normalScale: new THREE.Vector2(0.38, 0.38),
+    clearcoat: 0.03,
+    clearcoatRoughness: 0.56,
+    sheen: 0.24,
     sheenRoughness: 0.68,
     sheenColor: new THREE.Color('#FFD9C2'),
+    envMapIntensity: 0.76,
     transparent: true,
     opacity: 0.96,
     depthWrite: false,
-    bumpScale: 0.011,
   });
   const shellMesh = new THREE.Mesh(shellGeo, shellMat);
   shellMesh.renderOrder = 4;
   group.add(shellMesh);
 
-  // Subtle curved eyelid blink patches aligned to typical portrait eye zone
-  const lidTex = createSoftPatchTexture(initialSkinTone || '#D4A582', 0.52);
+  // Subtle curved eyelid blink patches with lashline contour aligned to portrait eye zone
+  const lidTex = createEyelidLashTexture(initialSkinTone || '#D4A582');
   const lidMat = new THREE.MeshPhysicalMaterial({
     map: lidTex,
     roughness: 0.74,
@@ -178,9 +237,9 @@ export function attachPortraitFaceOverlay(
     depthWrite: false,
   });
   const lidGeo = new THREE.PlaneGeometry(0.088, 0.052);
-  const eyeY = 0.024;
+  const eyeY = 0.008;
   const eyeX = 0.068;
-  const eyeZ = sampleSurfaceZ(eyeX, eyeY, 0.02) + 0.028;
+  const eyeZ = sampleSurfaceZ(eyeX, eyeY, 0.02) + 0.016;
 
   const leftLid = new THREE.Mesh(lidGeo, lidMat);
   leftLid.position.set(-eyeX, eyeY, eyeZ);
@@ -198,7 +257,7 @@ export function attachPortraitFaceOverlay(
 
   // Multi-layered 15-viseme talking mouth rig mounted flush on lower portrait face
   const mouthY = -0.098;
-  const mouthZ = sampleSurfaceZ(0, mouthY, 0.02) + 0.024;
+  const mouthZ = sampleSurfaceZ(0, mouthY, 0.02) + 0.014;
 
   const mouthGroup = new THREE.Group();
   mouthGroup.position.set(0, mouthY, mouthZ);
@@ -284,7 +343,7 @@ export function attachPortraitFaceOverlay(
 
     if (skinToneHex && skinToneHex !== currentLidSkinHex) {
       currentLidSkinHex = skinToneHex;
-      const nextLidTex = createSoftPatchTexture(skinToneHex, 0.52);
+      const nextLidTex = createEyelidLashTexture(skinToneHex);
       lidMat.map?.dispose();
       lidMat.map = nextLidTex;
       lidMat.needsUpdate = true;
@@ -296,22 +355,33 @@ export function attachPortraitFaceOverlay(
 
     const seq = ++loadSeq;
     void buildPortraitTextureCanvas(portrait.dataUrl, portrait, skinToneHex)
-      .then(({ colorCanvas, bumpCanvas }) => {
+      .then(({ colorCanvas, normalCanvas }) => {
         if (disposed || seq !== loadSeq) return;
+        const aniso = Math.max(1, Math.min(16, maxAnisotropy));
+
         const nextColor = new THREE.CanvasTexture(colorCanvas);
         nextColor.colorSpace = THREE.SRGBColorSpace;
+        nextColor.anisotropy = aniso;
+        nextColor.generateMipmaps = true;
+        nextColor.minFilter = THREE.LinearMipmapLinearFilter;
+        nextColor.magFilter = THREE.LinearFilter;
         nextColor.needsUpdate = true;
 
-        const nextBump = new THREE.CanvasTexture(bumpCanvas);
-        nextBump.needsUpdate = true;
+        const nextNormal = new THREE.CanvasTexture(normalCanvas);
+        nextNormal.colorSpace = THREE.NoColorSpace;
+        nextNormal.anisotropy = aniso;
+        nextNormal.generateMipmaps = true;
+        nextNormal.minFilter = THREE.LinearMipmapLinearFilter;
+        nextNormal.magFilter = THREE.LinearFilter;
+        nextNormal.needsUpdate = true;
 
         currentColorTex?.dispose();
         currentBumpTex?.dispose();
         currentColorTex = nextColor;
-        currentBumpTex = nextBump;
+        currentBumpTex = nextNormal;
 
         shellMat.map = nextColor;
-        shellMat.bumpMap = nextBump;
+        shellMat.normalMap = nextNormal;
         shellMat.needsUpdate = true;
       })
       .catch(() => {
@@ -330,14 +400,28 @@ export function attachPortraitFaceOverlay(
         ? { blinkAmt: blinkAmtOrState, jawOpenAmt }
         : blinkAmtOrState;
 
-    const b = Math.max(0, Math.min(1, state.blinkAmt));
+    const bLeft = Math.max(0, Math.min(1, state.blinkLeftAmt ?? state.blinkAmt));
+    const bRight = Math.max(0, Math.min(1, state.blinkRightAmt ?? state.blinkAmt));
+    const gazeDip = Math.max(0, Math.min(1, state.blinkGazeDip ?? 0));
     const squint = Math.max(0, Math.min(1, state.eyeSquint ?? 0));
-    const lidAmt = Math.max(b, squint * 0.34);
-    const lidScaleY = lidAmt > 0.04 ? Math.max(0.06, lidAmt * 1.15) : 0.001;
-    leftLid.scale.y = lidScaleY;
-    rightLid.scale.y = lidScaleY;
-    leftLid.visible = lidAmt > 0.04;
-    rightLid.visible = lidAmt > 0.04;
+    const widen = Math.max(0, Math.min(1, state.eyeWiden ?? 0));
+    const cheekLift = Math.max(0, Math.min(1, state.cheekLift ?? 0));
+    const nostrilFlare = Math.max(0, Math.min(1, state.nostrilFlare ?? 0));
+    const upperLipRaise = Math.max(0, Math.min(1, state.upperLipRaise ?? 0));
+    const chinRaise = Math.max(0, Math.min(1, state.chinRaise ?? 0));
+    const jawShiftX = Math.max(-1, Math.min(1, state.jawShiftX ?? 0));
+    const smirk = Math.max(-1, Math.min(1, state.smirk ?? 0));
+    const browLift = Math.max(0, Math.min(1, state.browLift ?? 0));
+    const browFurrow = Math.max(0, Math.min(1, state.browFurrow ?? 0));
+
+    const lidLeftAmt = Math.max(bLeft, squint * 0.34 * (1 - widen * 0.6));
+    const lidRightAmt = Math.max(bRight, squint * 0.34 * (1 - widen * 0.6));
+    leftLid.scale.y = lidLeftAmt > 0.04 ? Math.max(0.06, lidLeftAmt * 1.18) : 0.001;
+    rightLid.scale.y = lidRightAmt > 0.04 ? Math.max(0.06, lidRightAmt * 1.18) : 0.001;
+    leftLid.position.y = eyeY - gazeDip * 0.0022 + widen * 0.0012;
+    rightLid.position.y = eyeY - gazeDip * 0.0022 + widen * 0.0012;
+    leftLid.visible = lidLeftAmt > 0.04;
+    rightLid.visible = lidRightAmt > 0.04;
 
     const vr = state.visemeRig;
     const speaking = Boolean(state.speaking);
@@ -353,63 +437,72 @@ export function attachPortraitFaceOverlay(
     const targetPucker = vr ? vr.puckerZ : 0;
 
     // Fast organic smoothing so plosives stay snappy and vowels coarticulate cleanly
-    smJaw += (targetJaw - smJaw) * 0.42;
-    smWide += (targetWide - smWide) * 0.36;
-    smRound += (targetRound - smRound) * 0.34;
-    smPress += (targetPress - smPress) * 0.48;
-    smTeeth += (targetTeeth - smTeeth) * 0.36;
-    smTongue += (targetTongue - smTongue) * 0.34;
-    smPucker += (targetPucker - smPucker) * 0.34;
+    smJaw += (targetJaw - smJaw) * 0.46;
+    smWide += (targetWide - smWide) * 0.38;
+    smRound += (targetRound - smRound) * 0.36;
+    smPress += (targetPress - smPress) * 0.52;
+    smTeeth += (targetTeeth - smTeeth) * 0.38;
+    smTongue += (targetTongue - smTongue) * 0.38;
+    smPucker += (targetPucker - smPucker) * 0.36;
 
-    const effectiveOpen = Math.max(0, smJaw * (1 - smPress * 0.85));
-    const smileLift = (smile - frown * 0.9) * 0.006;
+    const effectiveOpen = Math.max(0, smJaw * (1 - smPress * 0.88));
+    const smileLift = (smile - frown * 0.9) * 0.006 + upperLipRaise * 0.0032 - chinRaise * 0.0018;
 
     // Shape mouth cavity accurately across all 15 visemes (round O/U, wide E/I/SS, open AA, closed PP)
     const widthScale = Math.max(
-      0.56,
-      Math.min(1.36, 0.84 + smWide * 0.42 + smile * 0.14 - smRound * 0.38 - smPucker * 0.18)
+      0.54,
+      Math.min(1.38, 0.84 + smWide * 0.44 + smile * 0.14 - smRound * 0.4 - smPucker * 0.2)
     );
-    const heightScale = Math.max(0.14, 0.18 + effectiveOpen * 1.12 + smRound * 0.24 * effectiveOpen);
+    const heightScale = Math.max(
+      0.13,
+      0.17 + effectiveOpen * 1.16 + smRound * 0.26 * effectiveOpen + upperLipRaise * 0.14
+    );
 
-    mouthGroup.position.y = mouthY - effectiveOpen * 0.006 + smileLift;
-    mouthGroup.position.z = mouthZ + smPucker * 0.0022;
+    mouthGroup.position.x = jawShiftX * 0.0028 + smirk * 0.0024;
+    mouthGroup.position.y = mouthY - effectiveOpen * 0.0062 + smileLift;
+    mouthGroup.position.z = mouthZ + smPucker * 0.0024;
+    mouthGroup.rotation.z = smirk * 0.032;
 
-    const showCavity = effectiveOpen > 0.055;
+    const showCavity = effectiveOpen > 0.05;
     mouthMesh.visible = showCavity;
     if (showCavity) {
       mouthMesh.scale.set(widthScale, heightScale, 1);
-      mouthMat.opacity = Math.min(0.84, effectiveOpen * 0.95 + 0.12);
+      mouthMat.opacity = Math.min(0.86, effectiveOpen * 0.96 + 0.12);
     }
 
     // Upper teeth glint appears naturally on open vowels, sibilants (S/Z/SH/CH/F/V), & smiles
-    const teethVisible = (speaking && smTeeth > 0.22 && effectiveOpen > 0.07) || (effectiveOpen > 0.18);
+    const teethVisible =
+      (speaking && smTeeth > 0.2 && effectiveOpen > 0.065) ||
+      effectiveOpen > 0.17 ||
+      (upperLipRaise > 0.35 && smile > 0.2);
     teethMesh.visible = teethVisible;
     if (teethVisible) {
-      teethMesh.scale.set(Math.max(0.62, widthScale * 0.96), 0.72 + effectiveOpen * 0.35, 1);
-      teethMesh.position.y = 0.0045 + effectiveOpen * 0.011;
-      teethMat.opacity = Math.min(0.88, smTeeth * 0.78 + effectiveOpen * 0.32);
+      teethMesh.scale.set(Math.max(0.6, widthScale * 0.96), 0.72 + effectiveOpen * 0.38, 1);
+      teethMesh.position.y = 0.0045 + effectiveOpen * 0.0115 + upperLipRaise * 0.0025;
+      teethMat.opacity = Math.min(0.9, smTeeth * 0.8 + effectiveOpen * 0.32 + upperLipRaise * 0.2);
     }
 
     // Tongue tip lifts softly for TH / DD / nn / RR & wide open AA
-    const tongueVisible = speaking && effectiveOpen > 0.16 && (smTongue > 0.25 || effectiveOpen > 0.52);
+    const tongueVisible = speaking && effectiveOpen > 0.14 && (smTongue > 0.22 || effectiveOpen > 0.5);
     tongueMesh.visible = tongueVisible;
     if (tongueVisible) {
-      tongueMesh.scale.set(Math.max(0.62, widthScale * 0.76), 0.65 + smTongue * 0.45, 1);
-      tongueMesh.position.y = -0.007 - effectiveOpen * 0.005 + smTongue * 0.008;
-      tongueMat.opacity = Math.min(0.82, effectiveOpen * 0.62 + smTongue * 0.36);
+      tongueMesh.scale.set(Math.max(0.6, widthScale * 0.78), 0.65 + smTongue * 0.5, 1);
+      tongueMesh.position.y = -0.007 - effectiveOpen * 0.005 + smTongue * 0.009;
+      tongueMat.opacity = Math.min(0.84, effectiveOpen * 0.62 + smTongue * 0.4);
     }
 
     // Pressed-lip seam closes cleanly on M / B / P bilabial closures
-    const showPress = speaking && smPress > 0.32 && effectiveOpen < 0.24;
+    const showPress = speaking && smPress > 0.3 && effectiveOpen < 0.24;
     pressMesh.visible = showPress;
     if (showPress) {
-      pressMesh.scale.set(0.85 + smWide * 0.12 - smRound * 0.2, 0.75 + smPress * 0.4, 1);
-      pressMat.opacity = Math.min(0.62, smPress * 0.68);
+      pressMesh.scale.set(0.84 + smWide * 0.12 - smRound * 0.2, 0.74 + smPress * 0.44, 1);
+      pressMat.opacity = Math.min(0.66, smPress * 0.72);
     }
 
-    // Organic subtle jaw/chin elongation & cheek width flex so the entire photo feels alive
-    shellMesh.scale.x = 1 - smPucker * 0.014 + smile * 0.01;
-    shellMesh.scale.y = 1 + effectiveOpen * 0.022;
+    // Organic subtle jaw/chin elongation, cheek flare & brow tension so the whole photo breathes
+    shellMesh.scale.x = 1 - smPucker * 0.015 + smile * 0.01 + cheekLift * 0.008 + nostrilFlare * 0.006;
+    shellMesh.scale.y = 1 + effectiveOpen * 0.024 + browLift * 0.008 - browFurrow * 0.006 - chinRaise * 0.005;
+    shellMesh.position.x = jawShiftX * 0.0012;
   };
 
   applyConfig(initialPortrait, initialSkinTone);

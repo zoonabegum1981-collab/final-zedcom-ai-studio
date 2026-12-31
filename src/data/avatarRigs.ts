@@ -108,6 +108,7 @@ export const RIG_OVERRIDE_KEYS: Array<keyof AvatarRigOverride> = [
   'eyeSparkle',
   'gestureIntensity',
   'portrait',
+  'generatedBlueprint',
 ];
 
 export const DEFAULT_EYE_COLOR_BY_ID: Record<AvatarId, string> = {
