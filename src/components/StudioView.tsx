@@ -1985,7 +1985,10 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         throw new Error(`HTTP ${response.status}`);
       }
       const blob = await response.blob();
-      const file = new File([blob], preset.fileName, { type: 'model/gltf-binary' });
+      const mime = preset.fileName.toLowerCase().endsWith('.fbx')
+        ? 'application/octet-stream'
+        : 'model/gltf-binary';
+      const file = new File([blob], preset.fileName, { type: mime });
       handleImportExternalAvatarFiles([file]);
       onNotify(`Imported ${preset.name} (${preset.sourceLabel}) and added it to your pack.`, 'success');
     } catch {
@@ -4959,7 +4962,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                         Free 3D Characters (Ready to Load)
                       </h4>
                       <p className="text-[11px] text-slate-400">
-                        Verified rigged <span className="text-slate-200">.glb</span> models from Mixamo &amp; Three.js — click any character to load directly onto the stage and pack.
+                        Verified rigged <span className="text-slate-200">.fbx</span> &amp; <span className="text-slate-200">.glb</span> models from Mixamo, Ready Player Me &amp; Three.js — click any character to load directly onto the stage with lip-sync, actions, emotions &amp; hand gestures.
                       </p>
                     </div>
                   </div>
@@ -5001,6 +5004,15 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                               {preset.subtitle}
                             </div>
                             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-mono font-semibold ${
+                                  preset.formatLabel === 'FBX'
+                                    ? 'bg-violet-500/20 text-violet-200 border border-violet-400/30'
+                                    : 'bg-cyan-500/15 text-cyan-200 border border-cyan-400/25'
+                                }`}
+                              >
+                                {preset.formatLabel}
+                              </span>
                               <span className="rounded bg-white/6 px-1.5 py-0.5 font-mono text-slate-300">
                                 {preset.sourceLabel}
                               </span>

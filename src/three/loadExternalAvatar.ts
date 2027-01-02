@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import type { SceneMood } from '../types/studio';
+import type { CharacterAction, SceneMood } from '../types/studio';
 import type { FacialExpressionState } from './facialExpressions';
 import {
   pickBestAvailableClipName,
@@ -68,6 +68,13 @@ export interface ExternalAvatarRig {
     visemeRig?: VisemeRigWeights;
     contextText?: string;
     mood?: SceneMood;
+    action?: CharacterAction;
+    sceneProgress?: number;
+    walkDirection?: 'left_to_right' | 'right_to_left' | 'to_camera' | 'center';
+    baseX?: number;
+    baseZ?: number;
+    baseYaw?: number;
+    audioEnergy?: number;
   }) => void;
   dispose: () => void;
 }
@@ -209,20 +216,26 @@ function normalizeBoneName(name: string): string {
 }
 
 function findBone(root: THREE.Object3D, candidates: RegExp[], exclude?: RegExp): BoneRest | null {
-  const boneObjects: Array<{ obj: THREE.Object3D; clean: string }> = [];
+  const boneObjects: Array<{ obj: THREE.Object3D; clean: string; isRealBone: boolean }> = [];
   root.traverse((obj) => {
+    // Never bind SkinnedMesh/Mesh nodes (e.g. Mixamo "mixamorig:Hips_skin") as skeleton bones!
+    if ((obj as THREE.Mesh).isMesh || (obj as THREE.SkinnedMesh).isSkinnedMesh) return;
+    const isRealBone = Boolean((obj as THREE.Bone).isBone);
     const isBoneLike =
-      (obj as THREE.Bone).isBone ||
+      isRealBone ||
       /bone|head|neck|jaw|chin|mandible|eye|spine|chest|shoulder|arm|hand|wrist|finger|thumb|index|middle|ring|pinky|hips|pelvis|leg|thigh|shin|calf/i.test(
         obj.name
       );
     if (!isBoneLike) return;
     const clean = normalizeBoneName(obj.name);
     if (exclude && exclude.test(clean)) return;
-    boneObjects.push({ obj, clean });
+    boneObjects.push({ obj, clean, isRealBone });
   });
   for (const re of candidates) {
-    const hit = boneObjects.find((b) => re.test(b.clean));
+    // Always prioritize true THREE.Bone nodes over helper groups with matching names
+    const hit =
+      boneObjects.find((b) => b.isRealBone && re.test(b.clean)) ||
+      boneObjects.find((b) => re.test(b.clean));
     if (hit) {
       return {
         bone: hit.obj,
@@ -245,6 +258,7 @@ interface FingerBoneEntry {
 function collectFingerBones(root: THREE.Object3D): FingerBoneEntry[] {
   const entries: FingerBoneEntry[] = [];
   root.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh || (obj as THREE.SkinnedMesh).isSkinnedMesh) return;
     if (!(obj as THREE.Bone).isBone && !/thumb|index|middle|ring|pinky/i.test(obj.name)) return;
     const clean = normalizeBoneName(obj.name);
     if (/(end|tip|4)$/.test(clean)) return;
@@ -1390,17 +1404,17 @@ export async function loadExternalAvatarFromFile(
     const head = findBone(sceneObj, [/head$/], /(end|tip|top)$/);
     const jaw = findBone(
       sceneObj,
-      [/jaw$/, /lowerjaw$/, /mandible$/, /mouthjaw$/, /chin$/],
+      [/jaw$/, /lowerjaw$/, /jawroot$/, /headjaw$/, /mandible$/, /mouthjaw$/, /chin$/],
       /(end|tip|drop|open|close)$/
     );
     const leftEye = findBone(
       sceneObj,
-      [/lefteye$/, /eyel$/, /eyeballl$/],
+      [/lefteye$/, /eyel$/, /leye$/, /eyeballl$/, /lefteyeball$/],
       /(end|tip|lid|lash|brow|socket)/
     );
     const rightEye = findBone(
       sceneObj,
-      [/righteye$/, /eyer$/, /eyeballr$/],
+      [/righteye$/, /eyer$/, /reye$/, /eyeballr$/, /righteyeball$/],
       /(end|tip|lid|lash|brow|socket)/
     );
     const leftShoulder = findBone(sceneObj, [/leftshoulder$/, /shoulderl$/, /leftclavicle$/]);
@@ -1443,6 +1457,16 @@ export async function loadExternalAvatarFromFile(
     const hasHandBones = Boolean(leftHand || rightHand || fingerBones.length > 0);
     const hasJawBone = Boolean(jaw);
     const hasEyeBones = Boolean(leftEye || rightEye);
+
+    // Measure actual normalized head/eye height from bound skeleton for exact camera auto-framing
+    if (head) {
+      root.updateMatrixWorld(true);
+      const headWorld = new THREE.Vector3();
+      head.bone.getWorldPosition(headWorld);
+      if (Number.isFinite(headWorld.y) && headWorld.y > 0.7 && headWorld.y < 1.65) {
+        root.userData.eyeHeight = Math.min(1.48, headWorld.y + 0.05);
+      }
+    }
 
     // Always ensure imported avatars have rich reusable animations (Auto Idle / Talk / Wave / Nod / Walk / Cheer)
     const embeddedClips = animations.filter((c) => c && c.tracks.length > 0);
@@ -1590,9 +1614,73 @@ export async function loadExternalAvatarFromFile(
       visemeRig,
       contextText,
       mood,
+      action,
+      sceneProgress = 0.5,
+      walkDirection = 'left_to_right',
+      baseX = 0,
+      baseZ = 0,
+      baseYaw = 0,
+      audioEnergy = 0,
     }) => {
-      // Automatically pick animation clips & actions matching spoken words, mood, and facial emotion
-      if (autoAnimationEnabled && mixer && elapsed - lastAutoSwitchAt >= 0.45) {
+      // Stage locomotion & coordinated actor facing so FBX/GLB models act out every story scene
+      const prog = Math.max(0, Math.min(1, sceneProgress));
+      const ease = prog * prog * (3 - 2 * prog);
+      const sign = walkDirection === 'right_to_left' ? -1 : 1;
+      const isLocomotion =
+        action === 'walk_in' || action === 'walk_across' || action === 'walk_out' || action === 'jog';
+
+      let targetX = baseX;
+      let targetZ = baseZ;
+      let targetYaw = baseYaw;
+      if (action === 'walk_in') {
+        if (walkDirection === 'to_camera') {
+          targetZ = baseZ - (1 - ease) * 0.78;
+        } else if (walkDirection === 'center') {
+          targetZ = baseZ - (1 - ease) * 0.42;
+        } else {
+          targetX = baseX - sign * (1 - ease) * 0.62;
+          targetYaw = THREE.MathUtils.lerp(sign * 0.58, baseYaw, Math.min(1, ease * 1.25));
+        }
+      } else if (action === 'walk_out') {
+        if (walkDirection === 'to_camera') {
+          targetZ = baseZ + ease * 0.56;
+        } else if (walkDirection === 'center') {
+          targetZ = baseZ - ease * 0.56;
+          targetYaw = THREE.MathUtils.lerp(baseYaw, Math.PI * 0.9, ease);
+        } else {
+          targetX = baseX + sign * ease * 0.54;
+          targetYaw = THREE.MathUtils.lerp(baseYaw, sign * 0.62, Math.min(1, ease * 1.4));
+        }
+      } else if (action === 'walk_across') {
+        if (walkDirection === 'to_camera') {
+          targetZ = baseZ - 0.28 + ease * 0.56;
+        } else if (walkDirection === 'center') {
+          targetX = baseX + Math.sin(elapsed * 0.7) * 0.18;
+          targetYaw = baseYaw + Math.cos(elapsed * 0.7) * 0.16;
+        } else {
+          targetX = baseX + sign * (-0.38 + ease * 0.76);
+          targetYaw = baseYaw + sign * 0.28;
+        }
+      } else if (action === 'jog') {
+        if (walkDirection === 'to_camera') {
+          targetZ = baseZ - 0.24 + Math.sin(ease * Math.PI) * 0.42;
+        } else if (walkDirection !== 'center') {
+          targetX = baseX + sign * (-0.36 + ease * 0.72);
+          targetYaw = baseYaw + sign * 0.36;
+        }
+      } else if (action === 'think') {
+        targetX = baseX + Math.sin(elapsed * 0.65) * 0.08;
+      } else {
+        targetX = baseX + Math.sin(elapsed * 0.42) * 0.022;
+      }
+      targetX = THREE.MathUtils.clamp(targetX, -0.95, 0.95);
+      targetZ = THREE.MathUtils.clamp(targetZ, -1.0, 0.68);
+      root.position.x = THREE.MathUtils.damp(root.position.x, targetX, isLocomotion ? 5.2 : 6.0, dt);
+      root.position.z = THREE.MathUtils.damp(root.position.z, targetZ, isLocomotion ? 5.2 : 6.0, dt);
+      root.rotation.y = THREE.MathUtils.damp(root.rotation.y, targetYaw, 5.2, dt);
+
+      // Automatically pick animation clips & actions matching stage action, spoken words, mood, and emotion
+      if (autoAnimationEnabled && mixer && elapsed - lastAutoSwitchAt >= 0.4) {
         const selection = selectAnimationForSituation({
           expression: expression?.activeExpression,
           text: contextText || '',
@@ -1600,7 +1688,35 @@ export async function loadExternalAvatarFromFile(
           speaking,
           isSong,
         });
-        const bestClip = pickBestAvailableClipName(info.animationNames, selection);
+        const actionOverride = isLocomotion
+          ? {
+              ...selection,
+              autoClipName: 'Auto Walk',
+              embeddedClipPatterns:
+                action === 'jog'
+                  ? [/run|jog|sprint|walk|stride/i]
+                  : [/walk|stride|stroll|locomot/i],
+            }
+          : action === 'wave'
+            ? {
+                ...selection,
+                autoClipName: 'Auto Wave',
+                embeddedClipPatterns: [/wave|greet|hello|salute/i],
+              }
+            : action === 'celebrate'
+              ? {
+                  ...selection,
+                  autoClipName: 'Auto Cheer',
+                  embeddedClipPatterns: [/cheer|dance|samba|celebrat|happy/i],
+                }
+              : action === 'think'
+                ? {
+                    ...selection,
+                    autoClipName: 'Auto Think',
+                    embeddedClipPatterns: [/think|ponder|idle/i],
+                  }
+                : selection;
+        const bestClip = pickBestAvailableClipName(info.animationNames, actionOverride);
         if (bestClip && bestClip !== activeClipName) {
           setAnimationClip(bestClip);
           lastAutoSwitchAt = elapsed;
@@ -1765,6 +1881,16 @@ export async function loadExternalAvatarFromFile(
       const isConfident = activeExpr === 'smirk' || mood === 'confident';
 
       if (hasBones) {
+        // Subtle grounded vertical bounce during walking, cheering, singing, or energetic speech
+        const bounceTarget = isLocomotion
+          ? Math.abs(Math.sin(elapsed * (action === 'jog' ? 9.4 : 5.4))) * (action === 'jog' ? 0.032 : 0.016)
+          : isHappy && speaking
+            ? Math.abs(Math.sin(elapsed * 4.1)) * 0.014
+            : isSong && speaking
+              ? Math.abs(Math.sin(elapsed * 4.4)) * 0.016
+              : 0;
+        modelRoot.position.y = THREE.MathUtils.damp(modelRoot.position.y, bounceTarget, 10, dt);
+
         // Spine breathing + emotional posture
         const breathe = Math.sin(elapsed * 2.05) * 0.015;
         const postureX = isSad ? 0.09 : isAngry ? 0.065 : isFear ? -0.055 : isSurprise ? -0.045 : 0;
@@ -1779,12 +1905,13 @@ export async function loadExternalAvatarFromFile(
         if (leftShoulder) applyLayeredBoneOffset(leftShoulder, 0, 0, shLift * layer, 7, dt);
         if (rightShoulder) applyLayeredBoneOffset(rightShoulder, 0, 0, -shLift * layer, 7, dt);
 
-        // Expressive head nods, gaze turns & emotional tilts synced with speech energy
+        // Expressive head nods, gaze turns & syllable-driven speech accents (especially vivid when model lacks face morphs)
+        const speechSyllablePulse = speaking && !hasFaceMorphs && !jaw ? Math.max(jawVal, audioEnergy * 0.9) * 0.08 : 0;
         if (head) {
           const nodRate = isSong ? 4.4 : isAngry ? 3.8 : 3.1;
           const nodX =
             (speaking
-              ? Math.sin(elapsed * nodRate) * 0.065 * g - jawVal * 0.045
+              ? Math.sin(elapsed * nodRate) * 0.065 * g - jawVal * 0.048 - speechSyllablePulse
               : Math.sin(elapsed * 1.1) * 0.018) *
               layer +
             emX * 1.15;

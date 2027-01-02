@@ -2668,9 +2668,13 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
           const extBaseX = shotType === 'two_shot' ? -0.52 : shotType === 'over_shoulder' ? 0.18 : 0;
           const extBaseZ = shotType === 'over_shoulder' ? -0.08 : 0;
           const extBaseYaw = shotType === 'two_shot' ? 0.24 : shotType === 'over_shoulder' ? -0.16 : 0;
-          extRig.root.position.x = THREE.MathUtils.damp(extRig.root.position.x, extBaseX, 5.2, dt);
-          extRig.root.position.z = THREE.MathUtils.damp(extRig.root.position.z, extBaseZ, 5.2, dt);
-          extRig.root.rotation.y = THREE.MathUtils.damp(extRig.root.rotation.y, extBaseYaw, 5.2, dt);
+          const extAction = activeMovieScene?.action
+            ? activeMovieScene.action
+            : directorSelection.characterAction !== 'idle_talk'
+              ? directorSelection.characterAction
+              : activeMovieScene
+                ? inferActionFromDirection(directorContextText, st.movieSceneIndex)
+                : 'idle_talk';
           extRig.update({
             dt,
             elapsed: simElapsed,
@@ -2683,6 +2687,13 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             visemeRig,
             contextText: directorContextText,
             mood,
+            action: extAction,
+            sceneProgress: activeMovieScene ? st.movieSceneProgress || 0 : 0.5,
+            walkDirection: activeMovieScene?.walkDirection || 'left_to_right',
+            baseX: extBaseX,
+            baseZ: extBaseZ,
+            baseYaw: extBaseYaw,
+            audioEnergy: liveFormants.active ? liveFormants.energy : st.audioEnergy,
           });
         } else if (activeRig) {
           const moodTiltZ = mood === 'thoughtful' ? 0.045 : mood === 'warm' ? -0.025 : 0;
