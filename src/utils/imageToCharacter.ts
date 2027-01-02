@@ -126,7 +126,7 @@ export function saveCustomAvatars(items: SavedCustomAvatar[]): void {
 
 export async function convertImageFileToCharacterDna(
   file: File,
-  preferredMode: AvatarPortraitConfig['mode'] = 'photo_face',
+  _preferredMode: AvatarPortraitConfig['mode'] = 'sculpted_clone',
   existingAvatars: ExistingAvatarSignature[] = []
 ): Promise<{ dna: ImageCharacterDna; portrait: AvatarPortraitConfig; patch: Partial<AvatarConfig> }> {
   if (!file.type.startsWith('image/')) {
@@ -171,7 +171,7 @@ export async function convertImageFileToCharacterDna(
     ? {
         ...dna.generatedBlueprint,
         id: `gen-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-        faceOverlayMode: preferredMode === 'photo_face' ? 'photo_hybrid' : 'sculpted_3d',
+        faceOverlayMode: 'sculpted_3d',
       }
     : buildLocalBlueprintFromColors({
         label: dna.characterLabel,
@@ -181,14 +181,15 @@ export async function convertImageFileToCharacterDna(
         primary: dna.primaryColor,
         accent: dna.accentColor,
         seedStr,
-        faceOverlayMode: preferredMode === 'photo_face' ? 'photo_hybrid' : 'sculpted_3d',
+        faceOverlayMode: 'sculpted_3d',
       });
 
   const generatedBlueprint = ensureUniqueAvatarBlueprint(rawBlueprint, existingAvatars, seedStr);
 
+  // Keep the imported image strictly as a reference thumbnail; never paste/overlap it on the 3D face.
   const portrait: AvatarPortraitConfig = {
     ...createDefaultPortraitConfig(hiRes.dataUrl, dna.characterLabel),
-    mode: preferredMode,
+    mode: 'sculpted_clone',
     zoom: dna.framing?.zoom ?? 1.08,
     offsetX: dna.framing?.offsetX ?? 0,
     offsetY: dna.framing?.offsetY ?? 0.04,
@@ -223,7 +224,7 @@ export function createDefaultPortraitConfig(
 ): AvatarPortraitConfig {
   return {
     dataUrl,
-    mode: 'photo_face',
+    mode: 'sculpted_clone',
     zoom: 1.08,
     offsetX: 0,
     offsetY: 0.04,

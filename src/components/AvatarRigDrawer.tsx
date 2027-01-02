@@ -3,7 +3,10 @@ import {
   ArrowLeftRight,
   Camera,
   Check,
+  Download,
   Film,
+  FolderArchive,
+  Loader2,
   Palette,
   Play,
   RotateCcw,
@@ -56,7 +59,12 @@ interface AvatarRigDrawerProps {
   previewCamera: CameraPreset | null;
   onPreviewCameraChange: (cam: CameraPreset | null) => void;
   externalAvatarFileName?: string | null;
+  externalAvatarCount?: number;
+  exportingAvatarGlb?: boolean;
+  exportingAvatarZip?: boolean;
   onImportCustomAvatar: () => void;
+  onExportActiveGlb?: () => void;
+  onDownloadAvatarZip?: () => void;
   onClearExternalAvatar?: () => void;
   onUpdateCharacterOverride: (characterId: AvatarId, patch: AvatarRigOverride) => void;
   onResetCharacterOverride: (characterId: AvatarId) => void;
@@ -141,7 +149,12 @@ export function AvatarRigDrawer({
   previewCamera,
   onPreviewCameraChange,
   externalAvatarFileName,
+  externalAvatarCount = 0,
+  exportingAvatarGlb = false,
+  exportingAvatarZip = false,
   onImportCustomAvatar,
+  onExportActiveGlb,
+  onDownloadAvatarZip,
   onClearExternalAvatar,
   onUpdateCharacterOverride,
   onResetCharacterOverride,
@@ -653,11 +666,11 @@ export function AvatarRigDrawer({
               <div className="rounded-xl border border-white/10 bg-[#141A24] p-3.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <h4 className="text-xs font-semibold text-white">Custom .GLB / .VRM Rig</h4>
+                    <h4 className="text-xs font-semibold text-white">Custom .FBX / .GLB / .VRM Rig</h4>
                     <p className="mt-0.5 truncate text-[11px] text-slate-400">
                       {externalAvatarFileName
                         ? `Active: ${externalAvatarFileName}`
-                        : 'Load an external rigged 3D character onto the stage.'}
+                        : 'Load external rigged 3D avatars or export the pack as .zip.'}
                     </p>
                   </div>
                   <button
@@ -669,16 +682,52 @@ export function AvatarRigDrawer({
                     Import
                   </button>
                 </div>
-                {externalAvatarFileName && onClearExternalAvatar && (
-                  <button
-                    type="button"
-                    onClick={onClearExternalAvatar}
-                    className="mt-2 inline-flex items-center gap-1 rounded-md border border-white/12 bg-[#18202C] px-2.5 py-1 text-[11px] text-slate-300 transition-colors hover:border-white/25 hover:text-white"
-                  >
-                    <X className="h-3 w-3" />
-                    Return to Built-In Cast
-                  </button>
-                )}
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  {onExportActiveGlb && (
+                    <button
+                      type="button"
+                      disabled={exportingAvatarGlb}
+                      onClick={onExportActiveGlb}
+                      className="inline-flex items-center gap-1 rounded-md border border-white/12 bg-[#18202C] px-2.5 py-1 text-[11px] text-slate-200 transition-colors hover:border-white/25 hover:text-white disabled:opacity-60"
+                    >
+                      {exportingAvatarGlb ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Download className="h-3 w-3" />
+                      )}
+                      {exportingAvatarGlb ? 'Exporting…' : 'Export .GLB'}
+                    </button>
+                  )}
+                  {onDownloadAvatarZip && (
+                    <button
+                      type="button"
+                      disabled={exportingAvatarZip}
+                      onClick={onDownloadAvatarZip}
+                      className="inline-flex items-center gap-1 rounded-md border border-white/12 bg-[#18202C] px-2.5 py-1 text-[11px] text-slate-200 transition-colors hover:border-white/25 hover:text-white disabled:opacity-60"
+                    >
+                      {exportingAvatarZip ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <FolderArchive className="h-3 w-3" />
+                      )}
+                      {exportingAvatarZip
+                        ? 'Zipping…'
+                        : externalAvatarCount > 0
+                          ? `Download .ZIP (${externalAvatarCount})`
+                          : 'Download .ZIP'}
+                    </button>
+                  )}
+                  {externalAvatarFileName && onClearExternalAvatar && (
+                    <button
+                      type="button"
+                      onClick={onClearExternalAvatar}
+                      className="inline-flex items-center gap-1 rounded-md border border-white/12 bg-[#18202C] px-2.5 py-1 text-[11px] text-slate-300 transition-colors hover:border-white/25 hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                      Built-In Cast
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}

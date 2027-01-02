@@ -1,12 +1,28 @@
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { ChevronDown, ChevronUp, RotateCcw, SlidersHorizontal, Sun } from 'lucide-react';
 import {
+  ChevronDown,
+  ChevronUp,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+  Thermometer,
+} from 'lucide-react';
+import {
+  COLOR_TEMP_MAX,
+  COLOR_TEMP_MIN,
+  COLOR_TEMP_NEUTRAL,
+  COLOR_TEMP_PRESETS,
   LIGHT_COLOR_SWATCHES,
+  NEON_RIM_PRESETS,
   STUDIO_LIGHTING_PRESETS,
+  applyNeonRimPreset,
   createStudioLightingFromPreset,
   getStudioLightingPresetSpec,
+  kelvinToHex,
 } from '../data/studioLighting';
 import type {
+  NeonRimPresetId,
   StudioLightChannel,
   StudioLightingConfig,
   StudioLightingPresetId,
@@ -79,6 +95,13 @@ export function StudioLightingPanel({
     ? getStudioLightingPresetSpec(value.presetId)
     : undefined;
 
+  const kelvin = value.colorTempKelvin ?? COLOR_TEMP_NEUTRAL;
+  const kelvinHex = kelvinToHex(kelvin);
+  const shadowsEnabled = value.shadowsEnabled ?? true;
+  const shadowSoftness = value.shadowSoftness ?? 2.4;
+  const shadowStrength = value.shadowStrength ?? 0.65;
+  const activeNeonRim: NeonRimPresetId = value.neonRimPresetId ?? 'none';
+
   const badgeLabel = !value.enabled
     ? 'AUTO'
     : activePreset
@@ -98,6 +121,7 @@ export function StudioLightingPanel({
       ...value,
       enabled: true,
       presetId: 'custom',
+      ...(channel === 'rim' ? { neonRimPresetId: 'none' } : {}),
       [channel]: {
         ...value[channel],
         ...patch,
@@ -105,13 +129,29 @@ export function StudioLightingPanel({
     });
   };
 
-  const updateGlobal = (patch: Partial<Pick<StudioLightingConfig, 'exposure' | 'ambientIntensity'>>) => {
+  const updateGlobal = (
+    patch: Partial<
+      Pick<
+        StudioLightingConfig,
+        | 'exposure'
+        | 'ambientIntensity'
+        | 'colorTempKelvin'
+        | 'shadowsEnabled'
+        | 'shadowSoftness'
+        | 'shadowStrength'
+      >
+    >
+  ) => {
     onChange({
       ...value,
       enabled: true,
       presetId: 'custom',
       ...patch,
     });
+  };
+
+  const selectNeonRim = (presetId: NeonRimPresetId) => {
+    onChange(applyNeonRimPreset(value, presetId));
   };
 
   const handleCompassPointerDown = (
@@ -139,6 +179,9 @@ export function StudioLightingPanel({
   const keyPt = compassPoint(value.key.azimuthDeg, 44);
   const fillPt = compassPoint(value.fill.azimuthDeg, 44);
   const rimPt = compassPoint(value.rim.azimuthDeg, 44);
+  const secRimPt = value.secondaryRim
+    ? compassPoint(value.secondaryRim.azimuthDeg, 44)
+    : null;
 
   return (
     <div
@@ -230,9 +273,171 @@ export function StudioLightingPanel({
         })}
       </div>
 
-      {/* Expandable Key / Fill / Rim Mixer & Overhead Light Compass */}
+      {/* 1-Click Neon Rim Lighting Presets */}
+      <div className="mt-2.5 border-t border-white/8 pt-2">
+        <div className="mb-1.5 flex items-center justify-between text-[10px]">
+          <span className="inline-flex items-center gap-1 font-medium text-slate-300">
+            <Sparkles className="h-3 w-3 text-[#22D3EE]" />
+            Neon Rim
+          </span>
+          <span className="font-mono text-slate-500">
+            {value.enabled && activeNeonRim !== 'none'
+              ? NEON_RIM_PRESETS.find((p) => p.id === activeNeonRim)?.label || 'Custom'
+              : 'Off'}
+          </span>
+        </div>
+        <div
+          className="flex flex-wrap gap-1"
+          role="group"
+          aria-label="Neon rim lighting presets"
+        >
+          {NEON_RIM_PRESETS.map((preset) => {
+            const isSelected = value.enabled && activeNeonRim === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                aria-pressed={isSelected}
+                title={preset.description}
+                onClick={() => selectNeonRim(preset.id)}
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                  isSelected
+                    ? 'border-[#22D3EE]/80 bg-[#1B2A38] text-white'
+                    : 'border-white/10 bg-[#18202C] text-slate-400 hover:border-white/25 hover:text-slate-200'
+                }`}
+              >
+                {preset.id !== 'none' && (
+                  <span
+                    className="h-2 w-2 rounded-full border border-white/25"
+                    style={{
+                      background: `linear-gradient(135deg, ${preset.primaryColor} 45%, ${preset.secondaryColor} 55%)`,
+                    }}
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{preset.shortLabel}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Expandable Key / Fill / Rim Mixer, Kelvin Temp, Shadows & Overhead Light Compass */}
       {expanded && (
         <div className="mt-3 space-y-3 border-t border-white/10 pt-3">
+          {/* Color Temperature (Kelvin) */}
+          <div className="space-y-1.5 rounded-lg border border-white/8 bg-[#0E131B] p-2.5">
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="inline-flex items-center gap-1 font-medium text-slate-200">
+                <Thermometer className="h-3 w-3 text-[#F59E0B]" />
+                Color Temperature
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-mono text-slate-200">
+                <span
+                  className="h-2.5 w-2.5 rounded-full border border-white/25"
+                  style={{ backgroundColor: kelvinHex }}
+                  aria-hidden="true"
+                />
+                {Math.round(kelvin)}K
+              </span>
+            </div>
+            <input
+              type="range"
+              aria-label="Studio color temperature in Kelvin"
+              min={COLOR_TEMP_MIN}
+              max={COLOR_TEMP_MAX}
+              step={100}
+              value={kelvin}
+              onChange={(e) =>
+                updateGlobal({ colorTempKelvin: parseFloat(e.target.value) })
+              }
+              className="h-1.5 w-full cursor-pointer accent-[#E5484D]"
+              style={{
+                background:
+                  'linear-gradient(90deg, #FF934F 0%, #FFE1B0 35%, #FFFFFF 55%, #C8E1FF 80%, #9BC4FF 100%)',
+                borderRadius: '9999px',
+              }}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              {COLOR_TEMP_PRESETS.map((tp) => {
+                const matched = Math.abs(kelvin - tp.kelvin) < 150;
+                return (
+                  <button
+                    key={tp.kelvin}
+                    type="button"
+                    onClick={() => updateGlobal({ colorTempKelvin: tp.kelvin })}
+                    className={`rounded border px-1.5 py-0.5 font-mono text-[9px] transition-colors ${
+                      matched
+                        ? 'border-[#E5484D]/80 bg-[#E5484D]/15 text-white'
+                        : 'border-white/8 bg-[#141A24] text-slate-400 hover:border-white/20 hover:text-slate-200'
+                    }`}
+                  >
+                    {tp.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Directional Shadows Controls */}
+          <div className="space-y-2 rounded-lg border border-white/8 bg-[#0E131B] p-2.5">
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="font-medium text-slate-200">Directional Shadows</span>
+              <button
+                type="button"
+                aria-pressed={shadowsEnabled}
+                onClick={() => updateGlobal({ shadowsEnabled: !shadowsEnabled })}
+                className={`rounded border px-2 py-0.5 font-mono text-[9px] uppercase transition-colors ${
+                  shadowsEnabled
+                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                    : 'border-white/10 bg-[#141A24] text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {shadowsEnabled ? 'On' : 'Off'}
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block">
+                <div className="mb-0.5 flex items-center justify-between text-[10px] text-slate-400">
+                  <span>Softness</span>
+                  <span className="font-mono text-slate-200">{shadowSoftness.toFixed(1)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={10}
+                  step={0.1}
+                  disabled={!shadowsEnabled}
+                  value={shadowSoftness}
+                  onChange={(e) =>
+                    updateGlobal({ shadowSoftness: parseFloat(e.target.value) })
+                  }
+                  className="h-1.5 w-full cursor-pointer accent-[#E5484D] disabled:opacity-40"
+                />
+              </label>
+              <label className="block">
+                <div className="mb-0.5 flex items-center justify-between text-[10px] text-slate-400">
+                  <span>Strength</span>
+                  <span className="font-mono text-slate-200">
+                    {Math.round(shadowStrength * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.1}
+                  max={1.0}
+                  step={0.05}
+                  disabled={!shadowsEnabled}
+                  value={shadowStrength}
+                  onChange={(e) =>
+                    updateGlobal({ shadowStrength: parseFloat(e.target.value) })
+                  }
+                  className="h-1.5 w-full cursor-pointer accent-[#E5484D] disabled:opacity-40"
+                />
+              </label>
+            </div>
+          </div>
+
           {/* Channel Tabs */}
           <div className="grid grid-cols-3 gap-1.5" role="tablist" aria-label="Light channels">
             {(['key', 'fill', 'rim'] as LightChannelKey[]).map((ch) => {
@@ -313,6 +518,18 @@ export function StudioLightingPanel({
                   strokeOpacity={activeChannel === 'rim' ? 0.7 : 0.25}
                   strokeWidth={activeChannel === 'rim' ? 1.8 : 1}
                 />
+                {secRimPt && value.secondaryRim && (
+                  <line
+                    x1="64"
+                    y1="64"
+                    x2={secRimPt.x}
+                    y2={secRimPt.y}
+                    stroke={value.secondaryRim.color}
+                    strokeOpacity={0.55}
+                    strokeDasharray="2 2"
+                    strokeWidth={1.3}
+                  />
+                )}
 
                 {/* Top-down avatar head & shoulders glyph */}
                 <ellipse cx="64" cy="65" rx="14" ry="7" fill="#1E293B" stroke="rgba(255,255,255,0.22)" strokeWidth="1" />
@@ -325,6 +542,31 @@ export function StudioLightingPanel({
                 <text x="64" y="10" textAnchor="middle" fill="rgba(148,163,184,0.5)" fontSize="7.5" fontFamily="monospace">
                   BACK
                 </text>
+
+                {/* Optional Dual Neon Secondary Rim indicator */}
+                {secRimPt && value.secondaryRim && (
+                  <g pointerEvents="none">
+                    <circle
+                      cx={secRimPt.x}
+                      cy={secRimPt.y}
+                      r={6.5}
+                      fill={value.secondaryRim.color}
+                      stroke="#0B0F16"
+                      strokeWidth={1.4}
+                    />
+                    <text
+                      x={secRimPt.x}
+                      y={secRimPt.y + 2.5}
+                      textAnchor="middle"
+                      fill="#0B0F16"
+                      fontSize="6.5"
+                      fontWeight="700"
+                      fontFamily="sans-serif"
+                    >
+                      R2
+                    </text>
+                  </g>
+                )}
 
                 {/* Draggable Light Pucks */}
                 {(
@@ -365,7 +607,9 @@ export function StudioLightingPanel({
                   );
                 })}
               </svg>
-              <span className="mt-1 text-[9px] text-slate-500">Drag K · F · R</span>
+              <span className="mt-1 text-[9px] text-slate-500">
+                {value.secondaryRim ? 'Drag K · F · R (+ R2 Neon)' : 'Drag K · F · R'}
+              </span>
             </div>
 
             {/* Active Channel Fine Controls */}

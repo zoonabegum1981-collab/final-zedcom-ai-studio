@@ -216,12 +216,12 @@ export function createRealisticSkinTextures(
 
   const s = colorSize;
   // Natural blood-flow circulation aligned with sculpted zygomatic arches (u=0.5±0.068)
-  const rawBlush = personaId === 'mina' ? 0.3 : personaId === 'nova' ? 0.22 : 0.17;
-  const blushBoost = rawBlush * (1 - humanAmt * 0.58);
-  drawZone(s * 0.432, s * 0.548, s * 0.052, s * 0.052, blushBoost, 48, -18, -22);
-  drawZone(s * 0.568, s * 0.548, s * 0.052, s * 0.052, blushBoost, 48, -18, -22);
-  drawZone(s * 0.5, s * 0.526, s * 0.032, s * 0.02, blushBoost * 0.55, 42, -14, -18);
-  drawZone(s * 0.5, s * 0.538, s * 0.017, s * 0.017, 0.2 - humanAmt * 0.1, 40, -14, -18);
+  const rawBlush = personaId === 'mina' ? 0.26 : personaId === 'nova' ? 0.17 : 0.13;
+  const blushBoost = rawBlush * (1 - humanAmt * 0.72);
+  drawZone(s * 0.432, s * 0.548, s * 0.052, s * 0.052, blushBoost, 44, -18, -22);
+  drawZone(s * 0.568, s * 0.548, s * 0.052, s * 0.052, blushBoost, 44, -18, -22);
+  drawZone(s * 0.5, s * 0.526, s * 0.032, s * 0.02, blushBoost * 0.45, 38, -14, -18);
+  drawZone(s * 0.5, s * 0.538, s * 0.017, s * 0.017, 0.16 - humanAmt * 0.11, 36, -14, -18);
   drawZone(s * 0.358, s * 0.51, s * 0.028, s * 0.052, 0.16 + humanAmt * 0.1, 42, -12, -16);
   drawZone(s * 0.642, s * 0.51, s * 0.028, s * 0.052, 0.16 + humanAmt * 0.1, 42, -12, -16);
 
@@ -926,11 +926,19 @@ export function createRealisticEyeTexture(
     }
   }
 
+  // Natural upper-eyelid ambient shadow across top of sclera for grounded orbital depth
+  const scleraLidShadow = ctx.createLinearGradient(0, cy - size * 0.26, 0, cy + size * 0.04);
+  scleraLidShadow.addColorStop(0, `rgba(68,52,48,${0.32 + humanAmt * 0.2})`);
+  scleraLidShadow.addColorStop(0.55, `rgba(88,68,64,${0.12 + humanAmt * 0.08})`);
+  scleraLidShadow.addColorStop(1, 'rgba(88,68,64,0)');
+  ctx.fillStyle = scleraLidShadow;
+  ctx.fillRect(0, 0, size, cy + size * 0.06);
+
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(0.5, 1.0);
 
-  const irisR = size * (0.22 - humanAmt * 0.042);
+  const irisR = size * (0.22 - humanAmt * 0.068);
   const [ir, ig, ib] = hexToRgb(irisHex);
 
   // Soft outer corneal/scleral transition ring hugging the limbus

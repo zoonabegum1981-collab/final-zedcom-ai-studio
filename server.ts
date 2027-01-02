@@ -2636,63 +2636,100 @@ app.post('/api/ai/optimize-tags', async (req, res) => {
   }
 });
 
-// Synthesize synchronized multi-language voiceover WAV (talk or rhythmic song/jingle) with Gemini 3.8 Flash Lite TTS
+// Synthesize synchronized multi-language voiceover WAV (talk or rhythmic song/jingle)
+// Primary: gemini-3.8-flash-tts (screenplay & expressive human voice acting)
+// Fallback: gemini-3.8-flash-lite-tts (high-throughput general TTS)
 app.post('/api/ai/voiceover', async (req, res) => {
   if (!ensureApiKey(res)) return;
   const text = sanitizeStr(req.body?.text, 1200);
   const voice = VALID_VOICES.includes(req.body?.voice) ? req.body.voice : 'Kore';
   const language = resolveLanguage(req.body?.language);
   const deliveryMode = req.body?.deliveryMode === 'song' ? 'song' : 'talk';
+  const mood = sanitizeStr(req.body?.mood, 40).toLowerCase();
+  const emotion = sanitizeStr(req.body?.emotion, 40).toLowerCase();
   const ttsStyleByLang: Record<ServerLanguage, { talk: string; song: string; ttsLang: string }> = {
     'ur-IN': {
-      talk: 'Warm, natural, human-sounding Indian Urdu speaker with clear Nastaliq pronunciation, relaxed conversational rhythm, authentic intonation, no robotic or exaggerated delivery',
+      talk: 'Natural, expressive Indian Urdu film actor with clear Nastaliq pronunciation, warm breath support, organic pauses at punctuation, and authentic conversational cadence',
       song: 'Expressive melodic Urdu singing style, soulful catchy short-form jingle cadence with clear pronunciation',
       ttsLang: 'ur-IN',
     },
     'ks-IN': {
-      talk: 'Warm, authentic, natural human Kashmiri (Koshur) storyteller with clear pronunciation, calm conversational pacing, realistic intonation, no exaggerated or robotic tone',
+      talk: 'Natural, warm Kashmiri (Koshur) storyteller with clear pronunciation, grounded human emotion, organic breathing pauses, and authentic intonation',
       song: 'Expressive melodic Kashmiri folk-inspired singing style, joyful catchy short-form jingle cadence',
       ttsLang: 'ur-IN',
     },
     'pa-IN': {
-      talk: 'Warm, natural human Punjabi speaker with clear Gurmukhi pronunciation, authentic everyday conversational cadence, smooth flow without robotic pauses',
+      talk: 'Natural, expressive Punjabi actor with clear Gurmukhi pronunciation, authentic conversational warmth, natural breath pauses, and genuine emotion',
       song: 'Upbeat melodic Punjabi singing style, joyful rhythmic catchy short-form jingle cadence',
       ttsLang: 'pa-IN',
     },
     'hi-IN': {
-      talk: 'Warm, natural, human-sounding Indian Hindi speaker with clear Devanagari pronunciation, relaxed everyday conversational tone, realistic breathing and intonation, not robotic or cartoonish',
+      talk: 'Natural, expressive Indian Hindi film actor with clear Devanagari pronunciation, warm human breath support, unhurried pauses at commas and periods, and authentic conversational emotion',
       song: 'Expressive upbeat melodic Hindi singing style, joyful catchy rhythmic reel jingle cadence with clear Devanagari pronunciation',
       ttsLang: 'hi-IN',
     },
     hinglish: {
-      talk: 'Warm, natural human Indian Hinglish speaker, relaxed conversational tone, realistic pacing and intonation, not robotic or exaggerated',
+      talk: 'Natural, expressive Indian Hinglish actor speaking casually like a real person, warm breath support, authentic emotional inflection, and unhurried conversational pauses',
       song: 'Upbeat melodic Hinglish singing style, catchy rhythmic reel jingle cadence',
       ttsLang: 'hi-IN',
     },
     'en-US': {
-      talk: 'Warm, natural human speaker with relaxed conversational cadence, realistic intonation and effortless phrasing, not robotic or overly theatrical',
+      talk: 'Natural, expressive human film actor with effortless conversational cadence, subtle breath support, organic pauses at punctuation, and authentic emotional warmth',
       song: 'Upbeat melodic rhythmic singing, joyful catchy short-form jingle cadence',
       ttsLang: 'en-US',
     },
     'es-ES': {
-      talk: 'Warm, natural human Spanish speaker with clear pronunciation, relaxed conversational tone, realistic phrasing and intonation',
+      talk: 'Natural, expressive Spanish film actor with clear pronunciation, warm conversational cadence, organic breath pauses, and authentic emotion',
       song: 'Upbeat melodic Spanish singing style, joyful catchy short-form jingle cadence',
       ttsLang: 'es-ES',
     },
     'fr-FR': {
-      talk: 'Warm, natural human French narrator with clear pronunciation, effortless conversational pacing, realistic warmth and intonation',
+      talk: 'Natural, expressive French film narrator with clear pronunciation, warm effortless cadence, subtle breath pauses, and authentic emotional nuance',
       song: 'Upbeat melodic French singing style, joyful catchy short-form jingle cadence',
       ttsLang: 'fr-FR',
     },
     'ja-JP': {
-      talk: 'Clear, warm, natural human Japanese speaker with authentic conversational cadence, realistic intonation and smooth pacing',
+      talk: 'Natural, expressive Japanese voice actor with authentic conversational cadence, realistic breathing pauses, warm intonation, and genuine emotion',
       song: 'Upbeat melodic Japanese singing style, bright catchy short-form jingle cadence',
       ttsLang: 'ja-JP',
     },
   };
+  const emotionDirectionMap: Record<string, string> = {
+    fear: 'with subtle tension, hushed breathiness, and genuine suspense',
+    cry: 'with tender vulnerability, soft trembling emotion, and gentle pauses',
+    sad: 'with heartfelt sincerity, softer volume, slower reflective pacing, and natural sighs',
+    angry: 'with grounded intensity, crisp consonants, and authentic controlled urgency',
+    shout: 'with energized projection and realistic vocal commitment, never shrill or distorted',
+    laugh: 'with warm genuine amusement, smiling tone, and light natural chuckle',
+    giggle: 'with playful lighthearted warmth and subtle smiling inflection',
+    happy: 'with genuine joyful warmth, smiling voice, and bright natural energy',
+    surprise: 'with spontaneous disbelief, lifted natural pitch, and expressive timing',
+    frown: 'with thoughtful skepticism and subtle downward inflection',
+    smirk: 'with subtle playful confidence and relaxed sly warmth',
+  };
+  const moodDirectionMap: Record<string, string> = {
+    dramatic: 'cinematic grounded dramatic tension with meaningful pauses',
+    excited: 'lively engaging warmth without rushing syllables',
+    warm: 'intimate friendly warmth like talking to a close friend',
+    confident: 'composed assured clarity and relaxed authority',
+    curious: 'intrigued conversational lift inviting the listener closer',
+  };
   const langTtsMeta = ttsStyleByLang[language];
   const defaultStyle = deliveryMode === 'song' ? langTtsMeta.song : langTtsMeta.talk;
-  const style = sanitizeStr(req.body?.style, 180) || defaultStyle;
+  const requestedStyle = sanitizeStr(req.body?.style, 200) || defaultStyle;
+  const emotionCue = emotionDirectionMap[emotion] || '';
+  const moodCue = moodDirectionMap[mood] || '';
+  const combinedStyle =
+    deliveryMode === 'song'
+      ? `${defaultStyle}. ${requestedStyle}`
+      : [
+          requestedStyle,
+          moodCue,
+          emotionCue,
+          'Perform like a real human voice actor in a film studio: natural breath pauses at punctuation, authentic micro-inflections, never flat, rushed, or robotic.',
+        ]
+          .filter(Boolean)
+          .join('. ');
   const ttsLang = langTtsMeta.ttsLang;
 
   if (!text) {
@@ -2700,9 +2737,9 @@ app.post('/api/ai/voiceover', async (req, res) => {
     return;
   }
 
-  try {
+  const runTts = async (model: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts') => {
     const interaction = await audioAi.interactions.create({
-      model: 'gemini-3.8-flash-lite-tts',
+      model,
       input: [
         {
           type: 'text',
@@ -2710,10 +2747,7 @@ app.post('/api/ai/voiceover', async (req, res) => {
           annotations: [
             {
               type: 'speech_metadata',
-              style:
-                deliveryMode === 'song'
-                  ? `${defaultStyle}. ${style}`
-                  : `${style}. Speak in a genuine, natural human voice with realistic warmth and conversational flow.`,
+              style: combinedStyle,
             },
           ],
         },
@@ -2729,19 +2763,33 @@ app.post('/api/ai/voiceover', async (req, res) => {
       },
       store: false,
     });
+    return { audio: interaction.output_audio, modelUsed: model };
+  };
 
-    const audio = interaction.output_audio;
-    if (!audio?.data) {
+  try {
+    let result: { audio: { data?: string; mime_type?: string } | undefined; modelUsed: string };
+    try {
+      result = await runTts('gemini-3.8-flash-tts');
+      if (!result.audio?.data) {
+        result = await runTts('gemini-3.8-flash-lite-tts');
+      }
+    } catch (primaryErr) {
+      console.warn('Primary gemini-3.8-flash-tts failed, falling back to gemini-3.8-flash-lite-tts:', primaryErr);
+      result = await runTts('gemini-3.8-flash-lite-tts');
+    }
+
+    if (!result.audio?.data) {
       res.status(502).json({ error: 'Voiceover service returned empty audio.' });
       return;
     }
 
     res.json({
-      audioBase64: audio.data,
-      mimeType: audio.mime_type || 'audio/wav',
+      audioBase64: result.audio.data,
+      mimeType: result.audio.mime_type || 'audio/wav',
       voice,
       language: ttsLang,
       deliveryMode,
+      modelUsed: result.modelUsed,
     });
   } catch (err) {
     const info = formatGeminiError(err);

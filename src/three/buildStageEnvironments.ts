@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { StagePresetId } from '../types/studio';
+import { getStoryLocationMeta, isStoryLocationStage } from '../data/storyLocations';
 
 export interface StageEnvironmentRig {
   id: StagePresetId;
@@ -9,7 +10,12 @@ export interface StageEnvironmentRig {
 }
 
 export function isCustomEnvironmentStage(stageId: string): boolean {
-  return stageId === 'cyber_neon' || stageId === 'zen_garden' || stageId === 'obsidian_loft';
+  return (
+    stageId === 'cyber_neon' ||
+    stageId === 'zen_garden' ||
+    stageId === 'obsidian_loft' ||
+    isStoryLocationStage(stageId)
+  );
 }
 
 function createCyberNeonBackdropTexture(maxAnisotropy: number): THREE.CanvasTexture {
@@ -327,6 +333,147 @@ export function buildStageEnvironment(
     texs.push(t);
     return t;
   };
+
+  const storyLoc = getStoryLocationMeta(stageId);
+  if (storyLoc) {
+    // Slightly curved cinema LED-volume backdrop showing real photorealistic story location
+    const loader = new THREE.TextureLoader();
+    const bgGeo = trackGeo(new THREE.PlaneGeometry(8.6, 11.4, 24, 1));
+    const bPos = bgGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < bPos.count; i++) {
+      const bx = bPos.getX(i);
+      const curveZ = (bx * bx) * 0.045;
+      bPos.setZ(i, curveZ);
+    }
+    bgGeo.computeVertexNormals();
+
+    const bgMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(storyLoc.bgHex).lerp(new THREE.Color('#FFFFFF'), 0.45),
+        depthWrite: true,
+        fog: false,
+      })
+    );
+    loader.load(storyLoc.imageUrl, (loadedTex) => {
+      loadedTex.colorSpace = THREE.SRGBColorSpace;
+      loadedTex.anisotropy = Math.min(8, maxAnisotropy);
+      loadedTex.needsUpdate = true;
+      trackTex(loadedTex);
+      bgMat.map = loadedTex;
+      bgMat.color.set(storyLoc.isLight ? '#F8F6F0' : '#EAEAEA');
+      bgMat.needsUpdate = true;
+    });
+    const bgMesh = new THREE.Mesh(bgGeo, bgMat);
+    bgMesh.position.set(0, 2.35, -3.55);
+    root.add(bgMesh);
+
+    // Subtle ground mist / blending skirt so real background path connects smoothly to the 3D floor
+    const mistCanvas = document.createElement('canvas');
+    mistCanvas.width = 64;
+    mistCanvas.height = 128;
+    const mCtx = mistCanvas.getContext('2d')!;
+    const mGrad = mCtx.createLinearGradient(0, 0, 0, 128);
+    mGrad.addColorStop(0, 'rgba(0,0,0,0)');
+    mGrad.addColorStop(0.55, 'rgba(255,255,255,0.45)');
+    mGrad.addColorStop(1, 'rgba(255,255,255,0.92)');
+    mCtx.fillStyle = mGrad;
+    mCtx.fillRect(0, 0, 64, 128);
+    const mistTex = trackTex(new THREE.CanvasTexture(mistCanvas));
+    const mistMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(storyLoc.fogHex),
+        alphaMap: mistTex,
+        transparent: true,
+        opacity: storyLoc.isLight ? 0.36 : 0.62,
+        depthWrite: false,
+      })
+    );
+    const mistGeo = trackGeo(new THREE.PlaneGeometry(10.5, 2.4));
+    const mistMesh = new THREE.Mesh(mistGeo, mistMat);
+    mistMesh.position.set(0, 0.72, -3.12);
+    root.add(mistMesh);
+
+    // Ambient drifting particles (fireflies in jungle, dusty embers in haunted house/palace, sunlit motes in classroom)
+    const pCount = 64;
+    const pArr = new Float32Array(pCount * 3);
+    const pSeeds = new Float32Array(pCount * 2);
+    for (let i = 0; i < pCount; i++) {
+      const s = (i * 9301 + 49297) % 233280;
+      const r1 = s / 233280;
+      const r2 = ((s * 17 + 131) % 233280) / 233280;
+      const r3 = ((s * 31 + 257) % 233280) / 233280;
+      pArr[i * 3] = (r1 - 0.5) * 6.4;
+      pArr[i * 3 + 1] = 0.25 + r2 * 3.1;
+      pArr[i * 3 + 2] = -2.85 + r3 * 2.1;
+      pSeeds[i * 2] = r1 * Math.PI * 2;
+      pSeeds[i * 2 + 1] = 0.35 + r2 * 0.75;
+    }
+    const pGeo = trackGeo(new THREE.BufferGeometry());
+    pGeo.setAttribute('position', new THREE.BufferAttribute(pArr, 3));
+    const pMat = trackMat(
+      new THREE.PointsMaterial({
+        color: new THREE.Color(storyLoc.particleColor),
+        size: stageId === 'haunted_jungle' ? 0.052 : 0.036,
+        transparent: true,
+        opacity: stageId === 'haunted_jungle' ? 0.78 : storyLoc.isLight ? 0.35 : 0.52,
+        blending: storyLoc.isLight ? THREE.NormalBlending : THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    const particles = new THREE.Points(pGeo, pMat);
+    root.add(particles);
+
+    // Subtle glowing practical light orb matching distant jungle lantern / haunted house chandelier flicker
+    if (stageId === 'haunted_jungle' || stageId === 'haunted_house' || stageId === 'royal_palace') {
+      const warmAccent = trackMat(
+        new THREE.MeshBasicMaterial({
+          color: stageId === 'haunted_jungle' ? '#FBBF24' : '#FDE68A',
+          transparent: true,
+          opacity: 0.22,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      pulseMats.push({
+        mat: warmAccent,
+        base: stageId === 'haunted_house' ? 0.16 : 0.18,
+        amp: stageId === 'haunted_house' ? 0.09 : 0.05,
+        speed: stageId === 'haunted_house' ? 6.5 : 2.1,
+        phase: 0.4,
+      });
+      const glowHalo = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(1.15, 24)), warmAccent);
+      glowHalo.position.set(
+        stageId === 'haunted_jungle' ? 0.55 : 0,
+        stageId === 'haunted_jungle' ? 1.55 : 2.65,
+        -3.2
+      );
+      root.add(glowHalo);
+    }
+
+    return {
+      id: stageId,
+      root,
+      update: (elapsed: number) => {
+        for (const p of pulseMats) {
+          p.mat.opacity = Math.max(0.02, p.base + Math.sin(elapsed * p.speed + p.phase) * p.amp);
+        }
+        const attr = pGeo.getAttribute('position') as THREE.BufferAttribute;
+        for (let i = 0; i < pCount; i++) {
+          const ph = pSeeds[i * 2];
+          const spd = pSeeds[i * 2 + 1];
+          const y = 0.25 + ((pArr[i * 3 + 1] + elapsed * 0.06 * spd) % 3.15);
+          const x = pArr[i * 3] + Math.sin(elapsed * 0.45 * spd + ph) * 0.14;
+          attr.setXYZ(i, x, y, pArr[i * 3 + 2]);
+        }
+        attr.needsUpdate = true;
+      },
+      dispose: () => {
+        geos.forEach((g) => g.dispose());
+        mats.forEach((m) => m.dispose());
+        texs.forEach((t) => t.dispose());
+      },
+    };
+  }
 
   // Large backdrop plane framed smoothly behind the presenter
   const backdropTex = trackTex(

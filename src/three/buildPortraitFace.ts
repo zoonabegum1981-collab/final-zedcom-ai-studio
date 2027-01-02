@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { buildPortraitTextureCanvas } from '../utils/imageToCharacter';
-import type { VisemeRigWeights } from './phoneticViseme';
+import { dampVisemeWeight, type VisemeRigWeights } from './phoneticViseme';
 import type { AvatarPortraitConfig } from '../types/studio';
 
 export interface PortraitExpressionState {
+  dt?: number;
   blinkAmt: number;
   blinkLeftAmt?: number;
   blinkRightAmt?: number;
@@ -424,28 +425,32 @@ export function attachPortraitFaceOverlay(
     rightLid.visible = lidRightAmt > 0.04;
 
     const vr = state.visemeRig;
+    const dt = typeof state.dt === 'number' && Number.isFinite(state.dt) ? state.dt : 1 / 60;
     const speaking = Boolean(state.speaking);
     const smile = Math.max(0, Math.min(1, state.smile ?? 0));
     const frown = Math.max(0, Math.min(1, state.frown ?? 0));
 
-    const targetJaw = Math.max(0, Math.min(1, vr ? Math.max(state.jawOpenAmt, vr.jawOpen) : state.jawOpenAmt));
+    const targetPress = vr ? vr.lipPress : 0;
+    const targetJaw = Math.max(
+      0,
+      Math.min(1, vr ? vr.jawOpen * (1 - targetPress * 0.92) : state.jawOpenAmt)
+    );
     const targetWide = vr ? vr.lipWide : smile * 0.35;
     const targetRound = vr ? vr.lipRound : 0;
-    const targetPress = vr ? vr.lipPress : 0;
     const targetTeeth = vr ? vr.teethShow : smile * 0.5;
     const targetTongue = vr ? vr.tongueLift : 0;
     const targetPucker = vr ? vr.puckerZ : 0;
 
-    // Fast organic smoothing so plosives stay snappy and vowels coarticulate cleanly
-    smJaw += (targetJaw - smJaw) * 0.46;
-    smWide += (targetWide - smWide) * 0.38;
-    smRound += (targetRound - smRound) * 0.36;
-    smPress += (targetPress - smPress) * 0.52;
-    smTeeth += (targetTeeth - smTeeth) * 0.38;
-    smTongue += (targetTongue - smTongue) * 0.38;
-    smPucker += (targetPucker - smPucker) * 0.36;
+    // Frame-rate-independent asymmetric damping: crisp attack on plosives/vowels, smooth release
+    smJaw = dampVisemeWeight(smJaw, targetJaw, dt, 32, 18);
+    smWide = dampVisemeWeight(smWide, targetWide, dt, 26, 15);
+    smRound = dampVisemeWeight(smRound, targetRound, dt, 26, 15);
+    smPress = dampVisemeWeight(smPress, targetPress, dt, 38, 20);
+    smTeeth = dampVisemeWeight(smTeeth, targetTeeth, dt, 26, 15);
+    smTongue = dampVisemeWeight(smTongue, targetTongue, dt, 28, 16);
+    smPucker = dampVisemeWeight(smPucker, targetPucker, dt, 26, 15);
 
-    const effectiveOpen = Math.max(0, smJaw * (1 - smPress * 0.88));
+    const effectiveOpen = Math.max(0, smJaw * (1 - smPress * 0.9));
     const smileLift = (smile - frown * 0.9) * 0.006 + upperLipRaise * 0.0032 - chinRaise * 0.0018;
 
     // Shape mouth cavity accurately across all 15 visemes (round O/U, wide E/I/SS, open AA, closed PP)

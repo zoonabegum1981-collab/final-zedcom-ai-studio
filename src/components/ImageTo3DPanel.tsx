@@ -5,7 +5,6 @@ import {
   ImagePlus,
   Loader2,
   Play,
-  RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -201,13 +200,9 @@ export function ImageTo3DPanel({
   const processImageFile = async (file: File) => {
     setConverting(true);
     try {
-      const preferredMode =
-        blueprint?.faceOverlayMode === 'sculpted_3d' && portrait?.mode === 'sculpted_clone'
-          ? 'sculpted_clone'
-          : 'photo_face';
       const { dna, patch } = await convertImageFileToCharacterDna(
         file,
-        preferredMode,
+        'sculpted_clone',
         existingAvatars
       );
       setLastDna(dna);
@@ -217,8 +212,8 @@ export function ImageTo3DPanel({
       }
       onNotify?.(
         dna.source === 'ai_vision'
-          ? `Generated a brand-new 3D "${dna.characterLabel}" avatar with AI Vision & animations.`
-          : `Generated a brand-new 3D "${dna.characterLabel}" avatar from image colors & animations.`,
+          ? `Created a new standalone 3D "${dna.characterLabel}" avatar from scratch with AI Vision.`
+          : `Created a new standalone 3D "${dna.characterLabel}" avatar from scratch from image colors.`,
         'success'
       );
     } catch (err: unknown) {
@@ -242,24 +237,9 @@ export function ImageTo3DPanel({
     if (file) void processImageFile(file);
   };
 
-  const updateFraming = (patch: Partial<AvatarPortraitConfig>) => {
-    if (!portrait) return;
-    onUpdatePortrait({ ...portrait, ...patch });
-  };
-
   const patchBlueprint = (updater: (prev: GeneratedAvatarBlueprint) => GeneratedAvatarBlueprint) => {
     if (!blueprint || !onUpdateGeneratedBlueprint) return;
     onUpdateGeneratedBlueprint(updater(blueprint));
-  };
-
-  const handleModeSwitch = (overlayMode: 'sculpted_3d' | 'photo_hybrid') => {
-    const nextPortraitMode = overlayMode === 'photo_hybrid' ? 'photo_face' : 'sculpted_clone';
-    if (portrait) {
-      onUpdatePortrait({ ...portrait, mode: nextPortraitMode });
-    }
-    if (blueprint && onUpdateGeneratedBlueprint) {
-      onUpdateGeneratedBlueprint({ ...blueprint, faceOverlayMode: overlayMode });
-    }
   };
 
   const handleSelectAnimClip = (clip: GeneratedAvatarAnimClip) => {
@@ -295,10 +275,6 @@ export function ImageTo3DPanel({
     setLastDna(null);
     onNotify?.('Removed generated 3D avatar — returned to built-in cast.', 'info');
   };
-
-  const isPhotoHybrid = blueprint
-    ? blueprint.faceOverlayMode === 'photo_hybrid'
-    : portrait?.mode === 'photo_face';
 
   const swatches =
     blueprint && blueprint.signatureColors.length > 0
@@ -440,30 +416,15 @@ export function ImageTo3DPanel({
             </div>
           </div>
 
-          {/* Mode Toggle: New Sculpted 3D vs Photo Face + New 3D Body */}
-          <div className="flex items-center gap-1 rounded-lg bg-[#0B1018] p-1">
-            <button
-              type="button"
-              onClick={() => handleModeSwitch('sculpted_3d')}
-              className={`flex-1 rounded-md px-2 py-1 text-[10px] font-semibold transition-colors ${
-                !isPhotoHybrid
-                  ? 'bg-[#2563EB] text-white'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              New 3D Sculpted
-            </button>
-            <button
-              type="button"
-              onClick={() => handleModeSwitch('photo_hybrid')}
-              className={`flex-1 rounded-md px-2 py-1 text-[10px] font-semibold transition-colors ${
-                isPhotoHybrid
-                  ? 'bg-[#E5484D] text-white'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Photo Face + 3D Body
-            </button>
+          {/* Standalone 3D Guarantee Badge (Zero face overlap) */}
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1.5 text-[10px] text-emerald-200">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <UserCheck className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              Separate 3D avatar built from scratch
+            </span>
+            <span className="font-mono text-[9px] uppercase tracking-wider text-emerald-300/90">
+              No Face Overlap
+            </span>
           </div>
 
           {/* 12 Playable Custom Animations */}
@@ -821,89 +782,7 @@ export function ImageTo3DPanel({
             </div>
           )}
 
-          {/* Fine Face Framing & Blend Controls (when Photo Face + 3D Body is active) */}
-          {portrait && isPhotoHybrid && (
-            <div className="space-y-1.5 rounded-lg border border-white/8 bg-[#0B1018] p-2.5">
-              <div className="flex items-center justify-between text-[10px]">
-                <span className="font-medium text-slate-300">Face Alignment & Blend</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateFraming({ zoom: 1.08, offsetX: 0, offsetY: 0.04, blend: 0.96 })
-                  }
-                  className="inline-flex items-center gap-1 text-slate-400 hover:text-white"
-                >
-                  <RotateCcw className="h-2.5 w-2.5" />
-                  Reset
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[10px]">
-                <label className="flex flex-col gap-0.5 text-slate-400">
-                  <span className="flex justify-between">
-                    <span>Zoom</span>
-                    <span className="font-mono text-slate-200">{portrait.zoom.toFixed(2)}×</span>
-                  </span>
-                  <input
-                    type="range"
-                    min={0.7}
-                    max={2.2}
-                    step={0.02}
-                    value={portrait.zoom}
-                    onChange={(e) => updateFraming({ zoom: Number(e.target.value) })}
-                    className="h-1 w-full cursor-pointer appearance-none rounded bg-[#1F2937] accent-[#E5484D]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5 text-slate-400">
-                  <span className="flex justify-between">
-                    <span>Blend</span>
-                    <span className="font-mono text-slate-200">{Math.round(portrait.blend * 100)}%</span>
-                  </span>
-                  <input
-                    type="range"
-                    min={0.25}
-                    max={1}
-                    step={0.02}
-                    value={portrait.blend}
-                    onChange={(e) => updateFraming({ blend: Number(e.target.value) })}
-                    className="h-1 w-full cursor-pointer appearance-none rounded bg-[#1F2937] accent-[#E5484D]"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5 text-slate-400">
-                  <span className="flex justify-between">
-                    <span>Shift X</span>
-                    <span className="font-mono text-slate-200">{portrait.offsetX.toFixed(2)}</span>
-                  </span>
-                  <input
-                    type="range"
-                    min={-0.45}
-                    max={0.45}
-                    step={0.01}
-                    value={portrait.offsetX}
-                    onChange={(e) => updateFraming({ offsetX: Number(e.target.value) })}
-                    className="h-1 w-full cursor-pointer appearance-none rounded bg-[#1F2937] accent-sky-400"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-0.5 text-slate-400">
-                  <span className="flex justify-between">
-                    <span>Shift Y</span>
-                    <span className="font-mono text-slate-200">{portrait.offsetY.toFixed(2)}</span>
-                  </span>
-                  <input
-                    type="range"
-                    min={-0.45}
-                    max={0.45}
-                    step={0.01}
-                    value={portrait.offsetY}
-                    onChange={(e) => updateFraming({ offsetY: Number(e.target.value) })}
-                    className="h-1 w-full cursor-pointer appearance-none rounded bg-[#1F2937] accent-sky-400"
-                  />
-                </label>
-              </div>
-            </div>
-          )}
+          {/* Reference thumbnail stays separate from the sculpted 3D mesh */}
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
             <span>Lip sync · Expressions · Secondary physics · 4K export</span>

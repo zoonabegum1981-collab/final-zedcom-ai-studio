@@ -302,7 +302,7 @@ export function buildGeneratedAvatarRig(
 
   const { proportions: prop, palette: pal, surface, headStyle, outfitStyle } = blueprint;
   const hScale = THREE.MathUtils.clamp(prop.heightScale || 1, 0.86, 1.14);
-  const rawHeadScale = THREE.MathUtils.clamp(prop.headScale || 0.92, 0.85, 1.38);
+  const rawHeadScale = THREE.MathUtils.clamp(prop.headScale || 0.86, 0.68, 1.38);
   const shoulderW = THREE.MathUtils.clamp(prop.shoulderWidth || 1, 0.86, 1.24);
   const torsoW = THREE.MathUtils.clamp(prop.torsoWidth || 1, 0.86, 1.18);
   const limbT = THREE.MathUtils.clamp(prop.limbThickness || 1, 0.84, 1.22);
@@ -663,21 +663,21 @@ export function buildGeneratedAvatarRig(
   );
   if (hasGlow) emissiveMaterials.push(glowMat);
 
-  // Dual-lobe Marschner Kajiya-Kay hair materials (solid volume + root cap + feathered alpha cards)
+  // Deep matte root-shadow inner scalp cap prevents shiny helmet dome peeking between hair cards
   const hairCapMat = trackMat(
     new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#C4BFC0'),
+      color: new THREE.Color('#7C7270'),
       map: hairTex.map,
       normalMap: hairTex.normalMap,
       roughnessMap: hairTex.roughnessMap,
-      normalScale: new THREE.Vector2(0.72, 0.72),
-      roughness: 0.94,
+      normalScale: new THREE.Vector2(0.88, 0.88),
+      roughness: 0.96,
       metalness: 0.0,
       clearcoat: 0.0,
-      sheen: 0.2,
-      sheenRoughness: 0.76,
-      sheenColor: new THREE.Color(pal.hair).lerp(new THREE.Color('#E2C8A6'), 0.24),
-      envMapIntensity: 0.56,
+      sheen: 0.06,
+      sheenRoughness: 0.88,
+      sheenColor: new THREE.Color(pal.hair).lerp(new THREE.Color('#B59A7E'), 0.16),
+      envMapIntensity: 0.34,
     })
   );
 
@@ -687,51 +687,53 @@ export function buildGeneratedAvatarRig(
       map: hairTex.map,
       normalMap: hairTex.normalMap,
       roughnessMap: hairTex.roughnessMap,
-      normalScale: new THREE.Vector2(0.96, 0.96),
-      roughness: 0.86,
+      normalScale: new THREE.Vector2(1.18, 1.18),
+      roughness: 0.72,
       metalness: 0.02,
-      clearcoat: 0.05,
-      clearcoatRoughness: 0.42,
-      sheen: 0.42,
-      sheenRoughness: 0.4,
-      sheenColor: new THREE.Color(pal.hair).lerp(new THREE.Color('#FFE2AE'), 0.36),
-      envMapIntensity: 0.88,
+      clearcoat: 0.03,
+      clearcoatRoughness: 0.48,
+      sheen: 0.34,
+      sheenRoughness: 0.46,
+      sheenColor: new THREE.Color(pal.hair).lerp(new THREE.Color('#FFE0A8'), 0.32),
+      envMapIntensity: 0.78,
     })
   );
-  applyHairSheenShader(hairMat, '#FFDC9E', 'gen-solid');
+  applyHairSheenShader(hairMat, '#FFD996', 'gen-solid');
 
   const hairCardMat = trackMat(
     new THREE.MeshPhysicalMaterial({
       color: '#FFFFFF',
       map: hairTex.map,
       alphaMap: hairTex.alphaMap,
-      alphaTest: 0.26,
+      alphaTest: 0.34,
       side: THREE.DoubleSide,
       depthWrite: true,
       transparent: false,
       normalMap: hairTex.normalMap,
       roughnessMap: hairTex.roughnessMap,
-      normalScale: new THREE.Vector2(1.06, 1.06),
-      roughness: 0.82,
+      normalScale: new THREE.Vector2(1.24, 1.24),
+      roughness: 0.68,
       metalness: 0.02,
-      clearcoat: 0.06,
-      clearcoatRoughness: 0.4,
-      sheen: 0.46,
-      sheenRoughness: 0.38,
-      sheenColor: new THREE.Color(pal.hair).lerp(new THREE.Color('#FFE6BA'), 0.38),
-      envMapIntensity: 0.94,
+      clearcoat: 0.04,
+      clearcoatRoughness: 0.46,
+      sheen: 0.38,
+      sheenRoughness: 0.42,
+      sheenColor: new THREE.Color(pal.hair).lerp(new THREE.Color('#FFE6BA'), 0.34),
+      envMapIntensity: 0.86,
     })
   );
   applyHairSheenShader(hairCardMat, '#FFE0A6', 'gen-card');
 
   const browMat = trackMat(
     new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(pal.hair).multiplyScalar(0.76),
-      roughness: 0.78,
+      color: new THREE.Color(pal.hair).multiplyScalar(0.68),
+      normalMap: hairTex.normalMap,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      roughness: 0.82,
       metalness: 0.0,
-      sheen: 0.24,
-      sheenRoughness: 0.74,
-      sheenColor: new THREE.Color(pal.hair).lerp(new THREE.Color('#D9B99B'), 0.2),
+      sheen: 0.16,
+      sheenRoughness: 0.78,
+      sheenColor: new THREE.Color(pal.hair).lerp(new THREE.Color('#D9B99B'), 0.18),
     })
   );
 
@@ -1284,15 +1286,15 @@ export function buildGeneratedAvatarRig(
 
   // ---- SCULPTED HUMAN HEAD (128x96 anatomical skull + UV alignment + uv1 + tangents!) ----
   const headSizeMul = isRealisticHuman
-    ? THREE.MathUtils.clamp(rawHeadScale / 0.92, 0.9, 1.12)
-    : THREE.MathUtils.clamp(rawHeadScale, 0.9, 1.32);
+    ? THREE.MathUtils.clamp(rawHeadScale / 0.88, 0.84, 1.08)
+    : THREE.MathUtils.clamp(rawHeadScale, 0.86, 1.28);
 
   const headPivot = new THREE.Group();
-  headPivot.position.set(0, isRealisticHuman ? 0.168 : 0.195, 0.01);
+  headPivot.position.set(0, isRealisticHuman ? 0.152 : 0.185, 0.01);
   if (isRealisticHuman) {
-    headPivot.scale.set(0.71 * headSizeMul, 0.78 * headSizeMul, 0.73 * headSizeMul);
+    headPivot.scale.set(0.54 * headSizeMul, 0.6 * headSizeMul, 0.56 * headSizeMul);
   } else {
-    headPivot.scale.setScalar(0.84 * headSizeMul);
+    headPivot.scale.setScalar(0.76 * headSizeMul);
   }
   neckPivot.add(headPivot);
 
@@ -1332,13 +1334,13 @@ export function buildGeneratedAvatarRig(
       proceduralOnlyFaceNodes.push(opening);
     }
 
-    // Feathered radial cheek warmth (polygonOffset prevents z-fighting, zero circular edge!)
-    const baseCheekOpacity = isGirl ? 0.14 : 0.06;
+    // Feathered radial cheek warmth curved directly onto sculpted cheekbone surface
+    const baseCheekOpacity = isGirl ? 0.088 : 0.026;
     const cheekBlushMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: plainSkinColor.clone().lerp(new THREE.Color('#D96762'), isGirl ? 0.45 : 0.22),
+        color: plainSkinColor.clone().lerp(new THREE.Color('#D96762'), isGirl ? 0.42 : 0.22),
         alphaMap: blushAlphaTex,
-        roughness: 0.82,
+        roughness: 0.86,
         transparent: true,
         opacity: baseCheekOpacity,
         depthWrite: false,
@@ -1347,15 +1349,20 @@ export function buildGeneratedAvatarRig(
       })
     );
     for (const side of [-1, 1] as const) {
-      const cx = side * 0.094;
+      const cx = side * 0.088;
       const cy = -0.042;
-      const cz = sampleZ(cx, cy, 0.025) + 0.0018;
-      const cheek = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.088, 0.064)), cheekBlushMat);
-      cheek.position.set(cx, cy, cz);
-      cheek.rotation.y = side * 0.44;
-      cheek.rotation.x = -0.08;
+      const cheekGeo = trackGeo(new THREE.PlaneGeometry(0.086, 0.062, 10, 8));
+      const cPos = cheekGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < cPos.count; i++) {
+        const wx = cx + cPos.getX(i);
+        const wy = cy + cPos.getY(i);
+        const wz = sampleZ(wx, wy, 0.016) + 0.0014;
+        cPos.setXYZ(i, wx, wy, wz);
+      }
+      cheekGeo.computeVertexNormals();
+      const cheek = new THREE.Mesh(cheekGeo, cheekBlushMat);
       cheek.renderOrder = 2;
-      cheek.userData = { restY: cy, side, baseOpacity: baseCheekOpacity };
+      cheek.userData = { restY: 0, side, baseOpacity: baseCheekOpacity };
       headPivot.add(cheek);
       cheekNodes.push(cheek);
       proceduralOnlyFaceNodes.push(cheek);
@@ -1384,7 +1391,7 @@ export function buildGeneratedAvatarRig(
       earGroup.position.set(side * earX, -0.014, -0.014);
       earGroup.rotation.y = side * -0.26;
       earGroup.rotation.z = side * -0.14;
-      earGroup.scale.setScalar(isRealisticHuman ? 0.88 : 1.0);
+      earGroup.scale.setScalar(isRealisticHuman ? 0.78 : 1.0);
 
       const earOuter = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.043, 24, 18)), skinPlainMat);
       earOuter.scale.set(0.38, 1.04, 0.8);
@@ -1430,10 +1437,11 @@ export function buildGeneratedAvatarRig(
   const lowerEyelids: THREE.Group[] = [];
   const eyebrows: THREE.Object3D[] = [];
   const tearDrops: THREE.Mesh[] = [];
-  const eyeX = isRealisticHuman ? 0.072 : 0.068;
-  const eyeY = isRealisticHuman ? 0.005 : 0.01;
+  const eyeX = isRealisticHuman ? 0.067 : 0.066;
+  const eyeY = isRealisticHuman ? 0.012 : 0.01;
   const eyeRadius = 0.056;
-  const eyeSocketScale = isRealisticHuman ? 0.47 : isChibi ? 0.78 : 0.56;
+  const eyeSocketScale = isRealisticHuman ? 0.415 : isChibi ? 0.68 : 0.5;
+  const restLidRotX = isRealisticHuman ? 0.04 : -0.04;
 
   if (headStyle.eyeStyle === 'visor_bar') {
     const visorBar = new THREE.Mesh(
@@ -1575,7 +1583,8 @@ export function buildGeneratedAvatarRig(
 
       // Sculpted upper eyelid + supratarsal crease fold + staggered tapered eyelashes
       const upperLidPivot = new THREE.Group();
-      upperLidPivot.rotation.x = -0.08;
+      upperLidPivot.rotation.x = restLidRotX;
+      upperLidPivot.userData = { restRotX: restLidRotX };
       const upperLid = new THREE.Mesh(
         trackGeo(new THREE.SphereGeometry(eyeRadius + 0.0032, 44, 26, 0, Math.PI * 2, 0, Math.PI * 0.42)),
         eyelidSkinMat
@@ -2755,15 +2764,11 @@ export function buildGeneratedAvatarRig(
     bodyPivot.add(companionPivot);
   }
 
-  // ---- PHOTO-HYBRID FACE OVERLAY (Exact alignment onto 128x96 sculpted head!) ----
-  const initialHybridPortrait =
-    blueprint.faceOverlayMode === 'photo_hybrid' && config.portrait?.dataUrl
-      ? { ...config.portrait, mode: 'photo_face' as const }
-      : undefined;
+  // ---- STANDALONE 3D HEAD (Zero flat photo-mask overlap onto the sculpted face) ----
   const portraitController = attachPortraitFaceOverlay(
     headPivot,
     (x, y, radius = 0.02) => sampleHeadSurfaceZ(headGeo, x, y, radius),
-    initialHybridPortrait,
+    undefined,
     pal.skin,
     maxAnisotropy
   );
@@ -2792,10 +2797,9 @@ export function buildGeneratedAvatarRig(
   root.userData.generatedRig = generatedHandles;
 
   let lastPortraitKey = '';
-  const applyPortraitConfig = (portrait: AvatarPortraitConfig | undefined, skinToneHex: string) => {
-    const usePhoto = blueprint.faceOverlayMode === 'photo_hybrid' && Boolean(portrait?.dataUrl);
-    const activePortrait = usePhoto && portrait ? { ...portrait, mode: 'photo_face' as const } : undefined;
-    const hideProcedural = Boolean(activePortrait);
+  const applyPortraitConfig = (_portrait: AvatarPortraitConfig | undefined, skinToneHex: string) => {
+    const activePortrait = undefined;
+    const hideProcedural = false;
     eyePivots.forEach((p) => {
       p.visible = !hideProcedural;
     });
@@ -2820,12 +2824,9 @@ export function buildGeneratedAvatarRig(
       lowerTeethArc.visible = false;
       tongueMesh.visible = false;
     }
-    const key = activePortrait
-      ? `${activePortrait.dataUrl.slice(0, 64)}|${activePortrait.zoom}|${activePortrait.offsetX}|${activePortrait.offsetY}|${activePortrait.blend}|${skinToneHex}`
-      : 'none';
-    if (key === lastPortraitKey) return;
-    lastPortraitKey = key;
-    portraitController.applyConfig(activePortrait, skinToneHex);
+    if (lastPortraitKey === 'none') return;
+    lastPortraitKey = 'none';
+    portraitController.applyConfig(undefined, skinToneHex);
   };
 
   applyPortraitConfig(config.portrait, pal.skin);

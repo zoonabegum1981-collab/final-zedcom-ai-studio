@@ -20,7 +20,13 @@ export type StagePresetId =
   | 'skyline'
   | 'cyber_neon'
   | 'zen_garden'
-  | 'obsidian_loft';
+  | 'obsidian_loft'
+  | 'haunted_jungle'
+  | 'haunted_house'
+  | 'school_classroom'
+  | 'indian_street'
+  | 'royal_palace'
+  | 'space_station';
 
 export type VoiceId = 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
 
@@ -152,6 +158,15 @@ export interface StudioLightChannel {
   elevationDeg: number; // -15 to 85
 }
 
+export type NeonRimPresetId =
+  | 'none'
+  | 'cyber_cyan'
+  | 'magenta_pulse'
+  | 'electric_violet'
+  | 'emerald_synth'
+  | 'solar_coral'
+  | 'dual_synthwave';
+
 export interface StudioLightingConfig {
   enabled: boolean;
   presetId: StudioLightingPresetId;
@@ -160,6 +175,18 @@ export interface StudioLightingConfig {
   key: StudioLightChannel;
   fill: StudioLightChannel;
   rim: StudioLightChannel;
+  /** Optional Kelvin color temperature (2200K warm tungsten to 10000K cool sky; 5600K = neutral daylight). */
+  colorTempKelvin?: number;
+  /** Toggle directional key shadow casting and contact shadow. */
+  shadowsEnabled?: boolean;
+  /** Directional shadow blur radius (0.5 crisp to 10 ultra-soft). */
+  shadowSoftness?: number;
+  /** Contact shadow density / perceived shadow strength (0.1 to 1.0). */
+  shadowStrength?: number;
+  /** Optional neon rim preset applied on top of the studio lighting rig. */
+  neonRimPresetId?: NeonRimPresetId;
+  /** Optional opposite-side kicker/rim channel used by dual neon rim presets. */
+  secondaryRim?: StudioLightChannel;
 }
 
 export interface SceneCameraKeyframe {
@@ -506,6 +533,7 @@ export type AudioMixTrackId =
   | 'romantic_sunset'
   | 'calm_meditation'
   | 'viral_phonk_energy'
+  | 'comedy_playful'
   | 'amb_monsoon_rain'
   | 'amb_forest_breeze'
   | 'amb_ocean_waves'
@@ -585,7 +613,10 @@ export interface ReelProject {
   episodeNumber?: number;
   plotQualityScore?: number;
   characterOverrides?: Partial<Record<AvatarId, AvatarRigOverride>>;
+  crowdMode?: CrowdMode;
 }
+
+export type CrowdMode = 'off' | 'pair' | 'small_group' | 'school_crowd';
 
 export interface SeriesEpisodeRecord {
   episodeNumber: number;
@@ -594,6 +625,10 @@ export interface SeriesEpisodeRecord {
   summary: string;
   cliffhanger: string;
   createdAt: string;
+  uploadStatus?: 'queued' | 'uploading' | 'uploaded' | 'failed';
+  watchUrl?: string;
+  uploadedAt?: string;
+  downloadName?: string;
 }
 
 export interface StorySeries {
@@ -631,6 +666,10 @@ export interface StoryPlotOutline {
 
 export type AutoPilotGenre =
   | 'auto'
+  | 'suspense'
+  | 'horror'
+  | 'comedy'
+  | 'school'
   | 'sci-fi'
   | 'moral'
   | 'tech'

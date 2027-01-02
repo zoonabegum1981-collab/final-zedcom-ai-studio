@@ -18,6 +18,7 @@ import {
 } from '../three/buildGeneratedAvatarRig';
 import { applyGeneratedAvatarAnimations } from '../three/generatedAvatarAnimations';
 import {
+  exportObject3DToGlbBlob,
   loadExternalAvatarFromFile,
   type ExternalAvatarInfo,
   type ExternalAvatarRig,
@@ -34,6 +35,10 @@ import {
   isLocomotionAction,
 } from '../three/characterActions';
 import {
+  AUTO_CLIP_MODE,
+  selectAnimationForSituation,
+} from '../three/emotionDirector';
+import {
   computeHumanFacialExpression,
   createBlinkState,
   stepBlinkState,
@@ -41,6 +46,7 @@ import {
 } from '../three/facialExpressions';
 import {
   EMPTY_FORMANTS,
+  dampVisemeWeight,
   evaluatePhoneticVisemeFrame,
   extractFormantTrackFromAudioBuffer,
   sampleBakedFormantTracks,
@@ -51,12 +57,15 @@ import {
 import { createBokehParticleTexture, createHaloGlowTexture } from '../three/realisticTextures';
 import { COLOR_GRADE_PRESETS, DEFAULT_CINEMATIC_FX } from '../data/cinematicFx';
 import {
+  COLOR_TEMP_NEUTRAL,
+  applyColorTemperature,
   buildStudioLightingCacheKey,
   sphericalLightToPosition,
 } from '../data/studioLighting';
 import { shouldUseRtlCaptions } from '../data/languages';
 import { getSceneLightingPreset, interpolateCameraKeyframes } from '../data/sceneDirecting';
 import { STAGE_PRESETS } from '../data/seedData';
+import { getStoryLocationMeta } from '../data/storyLocations';
 import { getHighlightSecondaryColor, isLightHighlightColor } from '../data/subtitleStyles';
 import {
   playLiveFootstepSfx,
@@ -87,6 +96,7 @@ import type {
   BrandConfig,
   CharacterAction,
   CinematicFxConfig,
+  CrowdMode,
   DeliveryMode,
   GeneratedAvatarAnimClip,
   MovieScene,
@@ -142,6 +152,7 @@ export interface ReelStage3DHandle {
     audioOptions?: ExportAudioOptions
   ) => Promise<Blob>;
   captureSnapshotDataUrl: (quality?: RenderQuality, format?: 'png' | 'jpeg') => string | null;
+  exportActiveAvatarGlb: () => Promise<Blob>;
 }
 
 interface ReelStage3DProps {
@@ -153,6 +164,8 @@ interface ReelStage3DProps {
   activeCaptionStartSec?: number;
   activeCaptionEndSec?: number;
   captionTimeSec?: number;
+  /** High-frequency ref updated every rAF in live playback for jitter-free 60/120fps lip sync */
+  playbackClockRef?: MutableRefObject<{ active: boolean; timeSec: number }>;
   hookText: string;
   audioEnergy?: number;
   audioFormantRef?: MutableRefObject<AudioFormantFeatures>;
@@ -170,6 +183,9 @@ interface ReelStage3DProps {
   sfxCues?: ReelSfxCue[];
   externalAvatarFile?: File | null;
   externalAvatarFlip?: boolean;
+  externalAvatarClip?: string | null;
+  crowdMode?: CrowdMode;
+  crowdExtraFiles?: File[];
   characterOverrides?: Partial<Record<AvatarId, AvatarRigOverride>>;
   previewAnimClip?: GeneratedAvatarAnimClip | null;
   onExternalAvatarLoaded?: (info: ExternalAvatarInfo | null) => void;
@@ -180,20 +196,85 @@ const CAMERA_PRESETS: Record<
   AvatarConfig['camera'],
   { pos: [number, number, number]; target: [number, number, number]; fov?: number }
 > = {
-  portrait: { pos: [0.05, 1.04, 1.98], target: [0, 0.96, 0], fov: 32 },
-  waist: { pos: [0.06, 0.86, 3.05], target: [0, 0.78, 0], fov: 32 },
-  dynamic: { pos: [-0.95, 0.94, 2.75], target: [0, 0.8, 0], fov: 32 },
-  closeup: { pos: [0.03, 1.23, 1.14], target: [0, 1.205, 0], fov: 29 },
-  wide: { pos: [0.08, 1.06, 4.35], target: [0, 0.82, 0], fov: 36 },
-  pov: { pos: [0.0, 1.25, 0.92], target: [0.0, 1.22, 0], fov: 42 },
+  portrait: { pos: [0.04, 1.12, 2.28], target: [0, 1.02, 0], fov: 33 },
+  waist: { pos: [0.05, 0.92, 3.25], target: [0, 0.84, 0], fov: 33 },
+  dynamic: { pos: [-0.62, 0.98, 2.95], target: [0, 0.86, 0], fov: 34 },
+  closeup: { pos: [0.03, 1.29, 1.38], target: [0, 1.26, 0], fov: 31 },
+  wide: { pos: [0.06, 1.06, 4.45], target: [0, 0.82, 0], fov: 36 },
+  pov: { pos: [0.0, 1.28, 1.06], target: [0.0, 1.25, 0], fov: 42 },
 };
 
 function isLightStageId(stageId: string): boolean {
-  return stageId === 'cyclorama' || stageId === 'editorial' || stageId === 'zen_garden';
+  return (
+    stageId === 'cyclorama' ||
+    stageId === 'editorial' ||
+    stageId === 'zen_garden' ||
+    stageId === 'school_classroom'
+  );
 }
 
 const _targetPos = new THREE.Vector3();
 const _targetLook = new THREE.Vector3();
+
+/**
+ * Computes frustum-safe camera distance & centered midpoint X/Y so solo avatars,
+ * imported .fbx/.glb humans, and two-character dialogue pairs NEVER leave the
+ * 9:16 YouTube Shorts or 16:9 Cinema window.
+ */
+function computeFrustumSafeFrame(opts: {
+  aspect: number;
+  fovDeg: number;
+  leadRoot: THREE.Object3D | null;
+  secRoot: THREE.Object3D | null;
+  shotType?: string;
+  cameraMode: AvatarConfig['camera'];
+  basePosZ: number;
+  baseTargetY: number;
+}): { centerX: number; centerY: number; safeZ: number; fovDeg: number } {
+  const aspect = Math.max(0.45, opts.aspect || 0.5625);
+  const isTwoShot = Boolean(opts.secRoot && opts.secRoot.visible && opts.shotType !== 'solo');
+  const isOverShoulder = opts.shotType === 'over_shoulder' && isTwoShot;
+  const targetFov = isTwoShot ? (aspect < 0.85 ? 38 : 34) : opts.fovDeg;
+
+  const leadX = opts.leadRoot ? opts.leadRoot.position.x : 0;
+  const leadH = (opts.leadRoot?.userData?.avatarHeight as number) || 1.48;
+  const leadHalfW = (opts.leadRoot?.userData?.halfWidth as number) || 0.34;
+  const leadEyeY = (opts.leadRoot?.userData?.eyeHeight as number) || 1.24;
+
+  let centerX = leadX;
+  let requiredHalfW = leadHalfW + (aspect < 0.85 ? 0.14 : 0.2);
+
+  if (isTwoShot && opts.secRoot) {
+    const secX = opts.secRoot.position.x;
+    const secHalfW = (opts.secRoot.userData?.halfWidth as number) || 0.34;
+    const minX = Math.min(leadX - leadHalfW, secX - secHalfW);
+    const maxX = Math.max(leadX + leadHalfW, secX + secHalfW);
+    centerX = (minX + maxX) * 0.5;
+    requiredHalfW = Math.max(requiredHalfW, (maxX - minX) * 0.5 + (isOverShoulder ? 0.12 : 0.18));
+  }
+
+  // Lift camera target slightly when an imported taller human (1.54m) is on stage so head never clips
+  const heightShift = Math.max(0, (leadH - 1.42) * 0.45);
+  const centerY =
+    opts.cameraMode === 'closeup' || opts.cameraMode === 'pov'
+      ? Math.max(opts.baseTargetY, leadEyeY - 0.04)
+      : opts.baseTargetY + heightShift;
+
+  const vTan = Math.tan(THREE.MathUtils.degToRad(targetFov) * 0.5);
+  const hTan = Math.max(0.12, vTan * aspect);
+  const minZForWidth = requiredHalfW / hTan;
+
+  // Ensure full top-of-head headroom on closeup/portrait/waist frames
+  const headTopY = leadH + 0.09;
+  const requiredTopH = Math.max(0.24, headTopY - centerY);
+  const minZForHead =
+    opts.cameraMode === 'wide'
+      ? Math.max(leadH * 0.56 / vTan, requiredTopH / vTan)
+      : requiredTopH / vTan;
+
+  const safeZ = Math.max(opts.basePosZ, minZForWidth, minZForHead);
+  return { centerX, centerY, safeZ, fovDeg: targetFov };
+}
 
 export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(function ReelStage3D(
   {
@@ -205,6 +286,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
     activeCaptionStartSec = 0,
     activeCaptionEndSec = 0,
     captionTimeSec,
+    playbackClockRef,
     hookText,
     audioEnergy = 0,
     audioFormantRef,
@@ -222,6 +304,9 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
     sfxCues,
     externalAvatarFile = null,
     externalAvatarFlip = false,
+    externalAvatarClip = null,
+    crowdMode = 'off',
+    crowdExtraFiles = [],
     characterOverrides,
     previewAnimClip = null,
     onExternalAvatarLoaded,
@@ -247,6 +332,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
     activeCaptionStartSec,
     activeCaptionEndSec,
     captionTimeSec,
+    playbackClockRef,
     hookText,
     audioEnergy,
     audioFormantRef,
@@ -276,6 +362,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
     activeCaptionStartSec,
     activeCaptionEndSec,
     captionTimeSec,
+    playbackClockRef,
     hookText,
     audioEnergy,
     audioFormantRef,
@@ -307,6 +394,11 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
     propRig: SetPropRig | null;
     envRig: StageEnvironmentRig | null;
     externalRig: ExternalAvatarRig | null;
+    crowdGroup: THREE.Group | null;
+    crowdRigs: AvatarRig[];
+    crowdExternalRigs: ExternalAvatarRig[];
+    lastCrowdKey: string;
+    crowdLoadToken: number;
     rigCache: Map<string, AvatarRig>;
     secondaryRigCache: Map<string, AvatarRig>;
     propRigCache: Map<string, SetPropRig>;
@@ -353,6 +445,11 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
     propRig: null,
     envRig: null,
     externalRig: null,
+    crowdGroup: null,
+    crowdRigs: [],
+    crowdExternalRigs: [],
+    lastCrowdKey: '',
+    crowdLoadToken: 0,
     rigCache: new Map(),
     secondaryRigCache: new Map(),
     propRigCache: new Map(),
@@ -455,6 +552,16 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
         renderer.render(scene, camera);
       }
     },
+    exportActiveAvatarGlb: async () => {
+      const extRig = sceneRefs.current.externalRig;
+      const target = extRig?.modelRoot || sceneRefs.current.rig?.root;
+      if (!target) {
+        throw new Error('No active 3D avatar is loaded on the stage yet.');
+      }
+      target.updateMatrixWorld(true);
+      const clips = extRig ? extRig.getClips() : undefined;
+      return exportObject3DToGlbBlob(target, clips);
+    },
     exportReelWebM: async (
       durationSec: number,
       onProgress?: (pct: number) => void,
@@ -532,7 +639,11 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             }
           };
 
-          const baseStart = audioCtx.currentTime + 0.08;
+          // Freeze audio clock during async decoding so scheduled scene audio never starts in the past
+          if (audioCtx.state === 'running') {
+            await audioCtx.suspend().catch(() => {});
+          }
+          const baseStart = audioCtx.currentTime + 0.1;
           audioBaseStart = baseStart;
           const targetVoiceGain = Math.max(0, Math.min(1.25, audioOptions.voiceVolume ?? 1.0));
           const voiceWindows: Array<{ start: number; end: number }> = [];
@@ -553,13 +664,19 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
               const shifter = createPitchShifterNode(audioCtx, clipPitch);
               activePitchShifters.push(shifter);
               const g = audioCtx.createGain();
-              g.gain.value = targetVoiceGain;
+              const startOffset = Math.max(0, clip.startSec);
+              const maxDur = Math.min(bounds.durationSec / clipSpeed, Math.max(0.25, clip.durationSec));
+              const clipStartAbs = baseStart + startOffset;
+              const fadeIn = Math.min(0.012, maxDur * 0.15);
+              const fadeOut = Math.min(0.016, maxDur * 0.2);
+              g.gain.setValueAtTime(0.0001, clipStartAbs);
+              g.gain.linearRampToValueAtTime(targetVoiceGain, clipStartAbs + fadeIn);
+              g.gain.setValueAtTime(targetVoiceGain, Math.max(clipStartAbs + fadeIn, clipStartAbs + maxDur - fadeOut));
+              g.gain.linearRampToValueAtTime(0.0001, clipStartAbs + maxDur);
               src.connect(shifter.input);
               shifter.output.connect(g);
               g.connect(masterGain);
-              const startOffset = Math.max(0, clip.startSec);
-              const maxDur = Math.min(bounds.durationSec / clipSpeed, Math.max(0.25, clip.durationSec));
-              src.start(baseStart + startOffset, bounds.startSec, Math.min(bounds.durationSec, maxDur * clipSpeed));
+              src.start(clipStartAbs, bounds.startSec, Math.min(bounds.durationSec, maxDur * clipSpeed));
               voiceWindows.push({ start: startOffset, end: startOffset + maxDur });
               bakedTracks.push(
                 extractFormantTrackFromAudioBuffer(buf, startOffset, maxDur, 0.03, clipSpeed, bounds.startSec)
@@ -582,11 +699,16 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
               const shifter = createPitchShifterNode(audioCtx, clipPitch);
               activePitchShifters.push(shifter);
               const g = audioCtx.createGain();
-              g.gain.value = targetVoiceGain;
+              const maxDur = Math.min(bounds.durationSec / clipSpeed, clampedDur);
+              const fadeIn = Math.min(0.012, maxDur * 0.15);
+              const fadeOut = Math.min(0.016, maxDur * 0.2);
+              g.gain.setValueAtTime(0.0001, baseStart);
+              g.gain.linearRampToValueAtTime(targetVoiceGain, baseStart + fadeIn);
+              g.gain.setValueAtTime(targetVoiceGain, Math.max(baseStart + fadeIn, baseStart + maxDur - fadeOut));
+              g.gain.linearRampToValueAtTime(0.0001, baseStart + maxDur);
               src.connect(shifter.input);
               shifter.output.connect(g);
               g.connect(masterGain);
-              const maxDur = Math.min(bounds.durationSec / clipSpeed, clampedDur);
               src.start(baseStart, bounds.startSec, Math.min(bounds.durationSec, maxDur * clipSpeed));
               voiceWindows.push({ start: 0, end: maxDur });
               bakedTracks.push(
@@ -712,9 +834,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             }
           }
 
-          if (audioCtx.state === 'suspended') {
-            await audioCtx.resume().catch(() => {});
-          }
+          // Keep audioCtx suspended until recorder.start(500) so audio & video frame 0 lock together
           const audioTracks = dest.stream.getAudioTracks();
           if (
             audioTracks.length > 0 &&
@@ -802,27 +922,38 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
       let prevExportTime = 0;
       sceneRefs.current.resetAnimClockFn?.();
       sceneRefs.current.exportClockActive = true;
-      recorder.start();
+      if (hasAudioTrack && audioCtx && audioCtx.state === 'suspended') {
+        await audioCtx.resume().catch(() => {});
+      }
+      recorder.start(500);
 
       try {
         for (let i = 0; i < totalFrames; i++) {
           const plannedTime = (i / Math.max(1, totalFrames - 1)) * clampedDur;
-          // Lock exportTime strictly to the real Web Audio clock when audio is muxed so
-          // voiceover, 15-viseme lip-sync, gestures, SFX, and captions stay 100% synchronized.
+          // Lock exportTime monotonically to the real Web Audio clock when audio is muxed so
+          // voiceover, lip-sync, gestures, SFX, and captions stay synchronized without ever jumping backwards.
           let exportTime = plannedTime;
           if (hasAudioTrack && audioCtx) {
             const liveAudioTime = audioCtx.currentTime - audioBaseStart;
             if (liveAudioTime < plannedTime - 0.008) {
-              const waitMs = Math.min(250, Math.max(4, (plannedTime - liveAudioTime) * 1000));
+              const waitMs = Math.min(180, Math.max(4, (plannedTime - liveAudioTime) * 1000));
               await new Promise((r) => setTimeout(r, waitMs));
             }
-            exportTime = Math.max(0, Math.min(clampedDur, audioCtx.currentTime - audioBaseStart));
+            const rawAudioTime = audioCtx.currentTime - audioBaseStart;
+            exportTime = Math.max(
+              prevExportTime,
+              Math.min(clampedDur, Math.max(plannedTime * 0.999, rawAudioTime))
+            );
+          } else {
+            exportTime = Math.max(prevExportTime, Math.min(clampedDur, plannedTime));
           }
-          const exportDt = i === 0 ? 1 / Math.max(1, targetFps) : Math.max(0.016, Math.min(0.12, exportTime - prevExportTime));
+          const minStep = 1 / Math.max(1, targetFps);
+          const exportDt =
+            i === 0 ? minStep : Math.max(minStep, Math.min(0.1, exportTime - prevExportTime));
           prevExportTime = exportTime;
           if (onSeekTime) {
             onSeekTime(exportTime);
-            await new Promise((r) => setTimeout(r, hasAudioTrack ? 8 : 16));
+            await new Promise((r) => setTimeout(r, hasAudioTrack ? 12 : 16));
           }
 
           // Guarantee updated avatar rig, set, backdrop, baked audio formants & deterministic frame at exportTime
@@ -843,7 +974,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             const eased = p * p * (3 - 2 * p);
             const cinemaDistMult =
               (s.aspectMode === 'cinema' ? 1.24 : 1.0) *
-              (s.movieScene.shotType === 'two_shot' ? 1.38 : s.movieScene.shotType === 'over_shoulder' ? 1.12 : 1.0);
+              (s.movieScene.shotType === 'two_shot' ? 1.48 : s.movieScene.shotType === 'over_shoulder' ? 1.14 : 1.0);
             let dx = 0;
             let dy = 0;
             let dz = 0;
@@ -862,38 +993,35 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
               cinemaDistMult
             );
 
-            const actorX = sceneRefs.current.rig?.root.position.x || 0;
-            const followX = actorX * 0.42;
+            const leadRootExp = sceneRefs.current.externalRig
+              ? sceneRefs.current.externalRig.root
+              : sceneRefs.current.rig?.root || null;
+            const secRootExp = sceneRefs.current.secondaryRig || null;
 
-            if (keyframed) {
-              if (Math.abs(camera.fov - keyframed.fov) > 0.05) {
-                camera.fov = keyframed.fov;
-                camera.updateProjectionMatrix();
-              }
-              camera.position.set(
-                keyframed.pos[0] + followX,
-                keyframed.pos[1],
-                Math.max(0.75, keyframed.pos[2])
-              );
-              controls.target.set(
-                keyframed.target[0] + followX * 0.78,
-                keyframed.target[1],
-                keyframed.target[2]
-              );
-            } else {
-              const targetFov = preset.fov ?? 32;
-              if (Math.abs(camera.fov - targetFov) > 0.05) {
-                camera.fov = targetFov;
-                camera.updateProjectionMatrix();
-              }
+            const rawFov = keyframed ? keyframed.fov : preset.fov ?? 33;
+            const rawPosX = keyframed ? keyframed.pos[0] : preset.pos[0] + dx;
+            const rawPosY = keyframed ? keyframed.pos[1] : preset.pos[1] + dy;
+            const rawPosZ = Math.max(0.84, keyframed ? keyframed.pos[2] : preset.pos[2] * cinemaDistMult + dz);
+            const rawTargetY = keyframed ? keyframed.target[1] : preset.target[1];
+            const rawTargetZ = keyframed ? keyframed.target[2] : preset.target[2];
 
-              camera.position.set(
-                preset.pos[0] + dx + followX,
-                preset.pos[1] + dy,
-                Math.max(0.84, preset.pos[2] * cinemaDistMult + dz)
-              );
-              controls.target.set(preset.target[0] + followX * 0.78, preset.target[1], preset.target[2]);
+            const fit = computeFrustumSafeFrame({
+              aspect: camera.aspect,
+              fovDeg: rawFov,
+              leadRoot: leadRootExp,
+              secRoot: secRootExp?.root || null,
+              shotType: s.movieScene.shotType,
+              cameraMode: s.avatar.camera,
+              basePosZ: rawPosZ,
+              baseTargetY: rawTargetY,
+            });
+            if (Math.abs(camera.fov - fit.fovDeg) > 0.05) {
+              camera.fov = fit.fovDeg;
+              camera.updateProjectionMatrix();
             }
+            const yOffset = fit.centerY - rawTargetY;
+            camera.position.set(rawPosX + fit.centerX, rawPosY + yOffset, fit.safeZ);
+            controls.target.set(fit.centerX, fit.centerY, rawTargetZ);
             controls.update();
 
             if (lastExportSceneIdx !== -1 && s.movieSceneIndex !== lastExportSceneIdx) {
@@ -1060,13 +1188,14 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             const darkOnChip = isLightHighlightColor(hlColor);
             const isBoxlessHighlight = highlightStyle === 'underline' || highlightStyle === 'glow_text';
 
+            const captionActive = s.isPlaying || Boolean(sceneRefs.current.exportClockActive);
             const sampleTime =
-              s.isPlaying && typeof s.captionTimeSec === 'number'
+              captionActive && typeof s.captionTimeSec === 'number'
                 ? s.captionTimeSec
                 : (i / Math.max(1, totalFrames)) * clampedDur;
-            const kStart = s.isPlaying ? s.activeCaptionStartSec : 0;
+            const kStart = captionActive ? s.activeCaptionStartSec : 0;
             const kEnd =
-              s.isPlaying && s.activeCaptionEndSec > s.activeCaptionStartSec
+              captionActive && s.activeCaptionEndSec > s.activeCaptionStartSec
                 ? s.activeCaptionEndSec
                 : Math.max(1.2, clampedDur);
             const { words } = computeKaraokeWordTimings(text, kStart, kEnd, sampleTime);
@@ -1236,6 +1365,9 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
           } else {
             await new Promise((r) => setTimeout(r, frameDelayMs));
           }
+          if (exportTime >= clampedDur - 0.001 && i > 0) {
+            break;
+          }
           if (hasAudioTrack && audioCtx && audioCtx.currentTime - audioBaseStart >= clampedDur) {
             break;
           }
@@ -1249,7 +1381,14 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
           }
         }
 
-        recorder.stop();
+        if (recorder.state === 'recording') {
+          try {
+            recorder.requestData();
+          } catch {
+            // Ignore if browser rejects manual flush
+          }
+          recorder.stop();
+        }
         return await done;
       } finally {
         sceneRefs.current.exportClockActive = false;
@@ -1615,6 +1754,9 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
       envRigCache.set(stateRef.current.avatar.stage, initialEnvRig);
     }
 
+    const crowdGroup = new THREE.Group();
+    scene.add(crowdGroup);
+
     sceneRefs.current = {
       renderer,
       scene,
@@ -1625,6 +1767,11 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
       propRig: null,
       envRig: initialEnvRig,
       externalRig: null,
+      crowdGroup,
+      crowdRigs: [],
+      crowdExternalRigs: [],
+      lastCrowdKey: '',
+      crowdLoadToken: 0,
       rigCache,
       secondaryRigCache,
       propRigCache,
@@ -1866,71 +2013,134 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
           }
         }
 
-        sr.scene.background = new THREE.Color(preset.bgHex);
-        sr.scene.fog = new THREE.FogExp2(preset.bgHex, lightStage ? 0.032 : customEnv ? 0.052 : 0.082);
-        sr.scene.environmentIntensity = lightStage ? 0.56 : preset.id === 'cyber_neon' ? 0.52 : 0.44;
+        const storyLoc = getStoryLocationMeta(preset.id);
+        sr.scene.background = new THREE.Color(storyLoc ? storyLoc.bgHex : preset.bgHex);
+        sr.scene.fog = new THREE.FogExp2(
+          storyLoc ? storyLoc.fogHex : preset.bgHex,
+          storyLoc
+            ? storyLoc.isLight
+              ? 0.028
+              : 0.044
+            : lightStage
+              ? 0.032
+              : customEnv
+                ? 0.052
+                : 0.082
+        );
+        sr.scene.environmentIntensity = storyLoc
+          ? storyLoc.isLight
+            ? 0.62
+            : 0.54
+          : lightStage
+            ? 0.56
+            : preset.id === 'cyber_neon'
+              ? 0.52
+              : 0.44;
         if (sr.renderer) {
-          sr.renderer.toneMappingExposure = lightStage ? 0.99 : preset.id === 'cyber_neon' ? 1.05 : 1.02;
+          sr.renderer.toneMappingExposure = storyLoc
+            ? storyLoc.isLight
+              ? 1.0
+              : 1.07
+            : lightStage
+              ? 0.99
+              : preset.id === 'cyber_neon'
+                ? 1.05
+                : 1.02;
         }
         if (sr.hemiLight) {
           sr.hemiLight.color.set(
-            preset.id === 'cyber_neon'
-              ? '#A5F3FC'
-              : preset.id === 'zen_garden'
-                ? '#F2F7EE'
-                : lightStage
-                  ? '#F0F6FF'
-                  : '#C8DCFF'
+            storyLoc
+              ? storyLoc.keyColor
+              : preset.id === 'cyber_neon'
+                ? '#A5F3FC'
+                : preset.id === 'zen_garden'
+                  ? '#F2F7EE'
+                  : lightStage
+                    ? '#F0F6FF'
+                    : '#C8DCFF'
           );
           sr.hemiLight.groundColor.set(
-            preset.id === 'cyber_neon'
-              ? '#3B0764'
-              : preset.id === 'zen_garden'
-                ? '#B4BFAD'
-                : lightStage
-                  ? '#C9CED6'
-                  : '#3A261A'
+            storyLoc
+              ? storyLoc.floorHex
+              : preset.id === 'cyber_neon'
+                ? '#3B0764'
+                : preset.id === 'zen_garden'
+                  ? '#B4BFAD'
+                  : lightStage
+                    ? '#C9CED6'
+                    : '#3A261A'
           );
-          sr.hemiLight.intensity = lightStage ? 0.92 : preset.id === 'cyber_neon' ? 0.62 : 0.48;
+          sr.hemiLight.intensity = storyLoc
+            ? storyLoc.isLight
+              ? 0.96
+              : 0.68
+            : lightStage
+              ? 0.92
+              : preset.id === 'cyber_neon'
+                ? 0.62
+                : 0.48;
         }
-        sr.keyLight?.color.set(preset.keyColor);
-        if (sr.keyLight) sr.keyLight.intensity = lightStage ? 1.54 : 1.56;
-        sr.rimLight?.color.set(preset.rimColor);
-        if (sr.rimLight) sr.rimLight.intensity = preset.id === 'cyber_neon' ? 2.05 : lightStage ? 1.24 : 1.72;
-        sr.hairLight?.color.set(lightStage ? '#FFF4DF' : preset.rimColor);
-        if (sr.hairLight) sr.hairLight.intensity = lightStage ? 0.92 : 1.12;
+        sr.keyLight?.color.set(storyLoc ? storyLoc.keyColor : preset.keyColor);
+        if (sr.keyLight) sr.keyLight.intensity = storyLoc ? (storyLoc.isLight ? 1.56 : 1.72) : lightStage ? 1.54 : 1.56;
+        sr.rimLight?.color.set(storyLoc ? storyLoc.rimColor : preset.rimColor);
+        // Stronger silhouette rim separation keeps hair, shoulders & outfits razor-crisp against dark horror sets
+        if (sr.rimLight) {
+          sr.rimLight.intensity = storyLoc
+            ? storyLoc.isLight
+              ? 1.32
+              : 2.15
+            : preset.id === 'cyber_neon'
+              ? 2.05
+              : lightStage
+                ? 1.24
+                : 1.72;
+        }
+        sr.hairLight?.color.set(storyLoc ? storyLoc.rimColor : lightStage ? '#FFF4DF' : preset.rimColor);
+        if (sr.hairLight) sr.hairLight.intensity = storyLoc ? (storyLoc.isLight ? 0.98 : 1.38) : lightStage ? 0.92 : 1.12;
         if (sr.fillLight) {
-          sr.fillLight.color.set(preset.id === 'cyber_neon' ? '#67E8F9' : lightStage ? '#EBF3FF' : '#CBD9F4');
-          sr.fillLight.intensity = lightStage ? 0.8 : preset.id === 'cyber_neon' ? 0.72 : 0.66;
+          sr.fillLight.color.set(
+            storyLoc
+              ? storyLoc.fillColor
+              : preset.id === 'cyber_neon'
+                ? '#67E8F9'
+                : lightStage
+                  ? '#EBF3FF'
+                  : '#CBD9F4'
+          );
+          sr.fillLight.intensity = storyLoc ? (storyLoc.isLight ? 0.85 : 0.74) : lightStage ? 0.8 : preset.id === 'cyber_neon' ? 0.72 : 0.66;
         }
-        sr.keySoftbox?.color.set(preset.keyColor);
-        if (sr.keySoftbox) sr.keySoftbox.intensity = lightStage ? 1.9 : 2.1;
+        sr.keySoftbox?.color.set(storyLoc ? storyLoc.keyColor : preset.keyColor);
+        if (sr.keySoftbox) sr.keySoftbox.intensity = storyLoc ? (storyLoc.isLight ? 1.95 : 2.2) : lightStage ? 1.9 : 2.1;
         if (sr.fillSoftbox) sr.fillSoftbox.intensity = lightStage ? 1.25 : 1.15;
 
         if (sr.floorMesh) {
           const mat = sr.floorMesh.material as THREE.MeshStandardMaterial;
           mat.map?.dispose();
-          mat.map = createStudioFloorTexture(preset.floorHex, maxAniso);
+          mat.map = createStudioFloorTexture(storyLoc ? storyLoc.floorHex : preset.floorHex, maxAniso);
           mat.roughness =
-            preset.id === 'cyber_neon'
+            preset.id === 'cyber_neon' || preset.id === 'space_station'
               ? 0.34
-              : preset.id === 'obsidian_loft'
-                ? 0.56
-                : lightStage
-                  ? 0.86
-                  : 0.72;
+              : preset.id === 'haunted_jungle'
+                ? 0.82
+                : preset.id === 'haunted_house' || preset.id === 'indian_street' || preset.id === 'royal_palace'
+                  ? 0.48
+                  : preset.id === 'obsidian_loft'
+                    ? 0.56
+                    : lightStage
+                      ? 0.82
+                      : 0.72;
           mat.metalness =
-            preset.id === 'cyber_neon'
+            preset.id === 'cyber_neon' || preset.id === 'space_station'
               ? 0.42
-              : preset.id === 'obsidian_loft'
-                ? 0.24
+              : preset.id === 'obsidian_loft' || preset.id === 'royal_palace'
+                ? 0.22
                 : lightStage
                   ? 0.04
-                  : 0.14;
+                  : 0.12;
           mat.needsUpdate = true;
         }
         if (sr.shadowPlane) {
-          (sr.shadowPlane.material as THREE.MeshBasicMaterial).opacity = lightStage ? 0.42 : 0.55;
+          (sr.shadowPlane.material as THREE.MeshBasicMaterial).opacity = lightStage ? 0.42 : 0.58;
         }
         if (sr.brightBackdropMesh) {
           sr.brightBackdropMesh.visible = lightStage && !customEnv;
@@ -1981,24 +2191,53 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
         const lightStage = isLightStageId(stagePreset.id);
 
         if (customLight && customLight.enabled) {
+          const kelvin = customLight.colorTempKelvin ?? COLOR_TEMP_NEUTRAL;
+          const shadowsOn = customLight.shadowsEnabled ?? true;
+          const shadowSoftness = Math.max(0.5, Math.min(10, customLight.shadowSoftness ?? 2.4));
+          const shadowStrength = Math.max(0.1, Math.min(1.0, customLight.shadowStrength ?? 0.65));
+
+          const tintedKeyColor = applyColorTemperature(customLight.key.color, kelvin, 0.78);
+          const tintedFillColor = applyColorTemperature(customLight.fill.color, kelvin, 0.62);
+          const tintedAmbientColor = applyColorTemperature(customLight.fill.color, kelvin, 0.45);
+          const secRim = customLight.secondaryRim;
+
           const [kx, ky, kz] = sphericalLightToPosition(customLight.key.azimuthDeg, customLight.key.elevationDeg, 4.2, 1.2);
           const [ksx, ksy, ksz] = sphericalLightToPosition(customLight.key.azimuthDeg, customLight.key.elevationDeg, 2.75, 1.2);
           const [fx, fy, fz] = sphericalLightToPosition(customLight.fill.azimuthDeg, customLight.fill.elevationDeg, 3.85, 1.15);
           const [fsx, fsy, fsz] = sphericalLightToPosition(customLight.fill.azimuthDeg, customLight.fill.elevationDeg, 2.75, 1.12);
           const [rx, ry, rz] = sphericalLightToPosition(customLight.rim.azimuthDeg, customLight.rim.elevationDeg, 3.55, 1.2);
-          // Secondary crown hair kicker opposite the rim side for balanced portrait edge wrap
+          // Secondary crown hair kicker / opposite neon rim light
           const oppositeAz = Math.abs(customLight.rim.azimuthDeg) > 155
             ? (customLight.rim.azimuthDeg >= 0 ? -146 : 146)
             : -customLight.rim.azimuthDeg;
-          const [hx, hy, hz] = sphericalLightToPosition(oppositeAz, Math.min(72, customLight.rim.elevationDeg + 14), 3.4, 1.25);
+          const [hx, hy, hz] = secRim
+            ? sphericalLightToPosition(secRim.azimuthDeg, secRim.elevationDeg, 3.5, 1.22)
+            : sphericalLightToPosition(oppositeAz, Math.min(72, customLight.rim.elevationDeg + 14), 3.4, 1.25);
 
           if (sr.keyLight) {
-            sr.keyLight.color.set(customLight.key.color);
+            sr.keyLight.color.set(tintedKeyColor);
             sr.keyLight.intensity = customLight.key.intensity;
             sr.keyLight.position.set(kx, ky, kz);
+            if (!sr.isSoftwareGl) {
+              sr.keyLight.castShadow = shadowsOn;
+              sr.keyLight.shadow.radius = shadowSoftness;
+              sr.keyLight.shadow.bias = -0.00014 - (1 - shadowStrength) * 0.00018;
+              sr.keyLight.shadow.camera.updateProjectionMatrix();
+            }
+          }
+          if (sr.renderer && !sr.isSoftwareGl) {
+            sr.renderer.shadowMap.enabled = shadowsOn;
+            sr.renderer.shadowMap.needsUpdate = true;
+          }
+          if (sr.shadowPlane) {
+            const baseOpacity = lightStage ? 0.42 : 0.55;
+            (sr.shadowPlane.material as THREE.MeshBasicMaterial).opacity = shadowsOn
+              ? Math.min(0.92, baseOpacity * (0.45 + shadowStrength * 0.95))
+              : 0;
+            sr.shadowPlane.visible = shadowsOn;
           }
           if (sr.fillLight) {
-            sr.fillLight.color.set(customLight.fill.color);
+            sr.fillLight.color.set(tintedFillColor);
             sr.fillLight.intensity = customLight.fill.intensity;
             sr.fillLight.position.set(fx, fy, fz);
           }
@@ -2008,30 +2247,39 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             sr.rimLight.position.set(rx, ry, rz);
           }
           if (sr.hairLight) {
-            sr.hairLight.color.set(customLight.rim.color);
-            sr.hairLight.intensity = customLight.rim.intensity * 0.62;
+            sr.hairLight.color.set(secRim ? secRim.color : customLight.rim.color);
+            sr.hairLight.intensity = secRim
+              ? secRim.intensity
+              : customLight.rim.intensity * 0.62;
             sr.hairLight.position.set(hx, hy, hz);
           }
           if (sr.hemiLight) {
-            sr.hemiLight.color.set(customLight.fill.color);
+            sr.hemiLight.color.set(tintedAmbientColor);
             sr.hemiLight.groundColor.set(lightStage ? '#B8C0CC' : '#261C1A');
             sr.hemiLight.intensity = customLight.ambientIntensity;
           }
           if (sr.keySoftbox) {
-            sr.keySoftbox.color.set(customLight.key.color);
+            sr.keySoftbox.color.set(tintedKeyColor);
             sr.keySoftbox.intensity = customLight.key.intensity * 1.32;
             sr.keySoftbox.position.set(ksx, ksy, ksz);
             sr.keySoftbox.lookAt(0, 1.2, 0);
           }
           if (sr.fillSoftbox) {
-            sr.fillSoftbox.color.set(customLight.fill.color);
+            sr.fillSoftbox.color.set(tintedFillColor);
             sr.fillSoftbox.intensity = customLight.fill.intensity * 1.45;
             sr.fillSoftbox.position.set(fsx, fsy, fsz);
             sr.fillSoftbox.lookAt(0, 1.12, 0);
           }
+          if (sr.pillarStrips.length > 0 && customLight.neonRimPresetId && customLight.neonRimPresetId !== 'none') {
+            sr.pillarStrips.forEach((strip, idx) => {
+              const stripHex = idx % 2 === 0 ? customLight.rim.color : (secRim?.color || customLight.rim.color);
+              (strip.material as THREE.MeshBasicMaterial).color.set(stripHex);
+            });
+          }
           if (sr.renderer) {
             sr.renderer.toneMappingExposure = customLight.exposure;
           }
+          sr.lastGradeKey = '';
         } else {
           const lPreset = getSceneLightingPreset(sceneLight?.mood);
           const hasMoodOverride = Boolean(sceneLight && sceneLight.mood !== 'stage_default');
@@ -2056,6 +2304,18 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             sr.keyLight.color.set(keyColor);
             sr.keyLight.intensity = baseKey * lPreset.keyScale * mult;
             sr.keyLight.position.set(1.75, 2.55, 3.25);
+            if (!sr.isSoftwareGl) {
+              sr.keyLight.castShadow = true;
+              sr.keyLight.shadow.radius = 2.4;
+              sr.keyLight.shadow.bias = -0.00014;
+            }
+          }
+          if (sr.renderer && !sr.isSoftwareGl) {
+            sr.renderer.shadowMap.enabled = true;
+          }
+          if (sr.shadowPlane) {
+            sr.shadowPlane.visible = true;
+            (sr.shadowPlane.material as THREE.MeshBasicMaterial).opacity = lightStage ? 0.42 : 0.55;
           }
           if (sr.rimLight) {
             sr.rimLight.color.set(rimColor);
@@ -2183,7 +2443,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
         const walkingPullback = isLocomotionAction(activeAction) ? 1.12 : 1.0;
         const cinemaDistMult =
           (st.aspectMode === 'cinema' ? 1.24 : 1.0) *
-          (activeMovieScene.shotType === 'two_shot' ? 1.38 : activeMovieScene.shotType === 'over_shoulder' ? 1.12 : 1.0) *
+          (activeMovieScene.shotType === 'two_shot' ? 1.48 : activeMovieScene.shotType === 'over_shoulder' ? 1.14 : 1.0) *
           walkingPullback;
         let dx = 0;
         let dy = 0;
@@ -2194,19 +2454,24 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
         else if (activeMovieScene.cameraMove === 'pan_right') dx = -0.24 + 0.48 * eased;
         if (activeMovieScene.mood === 'dramatic') dy = -0.04 * eased;
 
-        const actorX = activeRig ? activeRig.root.position.x : 0;
-        const followX = actorX * 0.42;
+        const leadRootLive = sceneRefs.current.externalRig
+          ? sceneRefs.current.externalRig.root
+          : activeRig
+            ? activeRig.root
+            : null;
+        const secRootLive = sceneRefs.current.secondaryRig?.root || null;
 
         const isPov = st.avatar.camera === 'pov';
-        const swayAmp = isPov ? 1.55 : 1.0;
+        const swayAmp = isPov ? 1.55 : 0.85;
         // Subtle organic Steadicam handheld breathing drift during cinematic playback
-        const swayX = (st.isPlaying ? Math.sin(simElapsed * 0.85) * 0.018 : Math.sin(simElapsed * 0.4) * 0.008) * swayAmp;
-        const swayY = (st.isPlaying ? Math.cos(simElapsed * 0.62) * 0.012 : Math.cos(simElapsed * 0.35) * 0.005) * swayAmp;
+        const camActive = st.isPlaying || Boolean(sceneRefs.current.exportClockActive);
+        const swayX = (camActive ? Math.sin(simElapsed * 0.85) * 0.014 : Math.sin(simElapsed * 0.4) * 0.006) * swayAmp;
+        const swayY = (camActive ? Math.cos(simElapsed * 0.62) * 0.01 : Math.cos(simElapsed * 0.35) * 0.004) * swayAmp;
 
         const isSeamless =
           (activeMovieScene.transitionIn || st.cinematicFx.transition) === 'seamless_glide' ||
           (activeMovieScene.transitionIn || st.cinematicFx.transition) === 'crossfade';
-        const camDamp = isSeamless ? 2.8 : 4.5;
+        const camDamp = isSeamless ? 3.2 : 5.2;
 
         const keyframed = interpolateCameraKeyframes(
           CAMERA_PRESETS,
@@ -2217,35 +2482,32 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
           cinemaDistMult
         );
 
-        const targetFov = keyframed ? keyframed.fov : preset.fov ?? 32;
-        if (Math.abs(camera.fov - targetFov) > 0.05) {
-          camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, camDamp, dt);
+        const rawFov = keyframed ? keyframed.fov : preset.fov ?? 33;
+        const rawPosX = keyframed ? keyframed.pos[0] : preset.pos[0] + dx;
+        const rawPosY = keyframed ? keyframed.pos[1] : preset.pos[1] + dy;
+        const rawPosZ = Math.max(0.84, keyframed ? keyframed.pos[2] : preset.pos[2] * cinemaDistMult + dz);
+        const rawTargetY = keyframed ? keyframed.target[1] : preset.target[1];
+        const rawTargetZ = keyframed ? keyframed.target[2] : preset.target[2];
+
+        const fit = computeFrustumSafeFrame({
+          aspect: camera.aspect,
+          fovDeg: rawFov,
+          leadRoot: leadRootLive,
+          secRoot: secRootLive,
+          shotType: activeMovieScene.shotType,
+          cameraMode: st.avatar.camera,
+          basePosZ: rawPosZ,
+          baseTargetY: rawTargetY,
+        });
+
+        if (Math.abs(camera.fov - fit.fovDeg) > 0.05) {
+          camera.fov = THREE.MathUtils.damp(camera.fov, fit.fovDeg, camDamp, dt);
           camera.updateProjectionMatrix();
         }
+        const yOffset = fit.centerY - rawTargetY;
 
-        if (keyframed) {
-          _targetPos.set(
-            keyframed.pos[0] + followX + swayX,
-            keyframed.pos[1] + swayY,
-            Math.max(0.75, keyframed.pos[2])
-          );
-          _targetLook.set(
-            keyframed.target[0] + followX * 0.78 + swayX * 0.35,
-            keyframed.target[1] + swayY * 0.25,
-            keyframed.target[2]
-          );
-        } else {
-          _targetPos.set(
-            preset.pos[0] + dx + followX + swayX,
-            preset.pos[1] + dy + swayY,
-            Math.max(0.84, preset.pos[2] * cinemaDistMult + dz)
-          );
-          _targetLook.set(
-            preset.target[0] + followX * 0.78 + swayX * 0.35,
-            preset.target[1] + swayY * 0.25,
-            preset.target[2]
-          );
-        }
+        _targetPos.set(rawPosX + fit.centerX + swayX, rawPosY + yOffset + swayY, fit.safeZ);
+        _targetLook.set(fit.centerX + swayX * 0.3, fit.centerY + swayY * 0.2, rawTargetZ);
         camera.position.x = THREE.MathUtils.damp(camera.position.x, _targetPos.x, camDamp, dt);
         camera.position.y = THREE.MathUtils.damp(camera.position.y, _targetPos.y, camDamp, dt);
         camera.position.z = THREE.MathUtils.damp(camera.position.z, _targetPos.z, camDamp, dt);
@@ -2255,21 +2517,36 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
       } else if (sceneRefs.current.transitioningCamera && !sceneRefs.current.userDragging) {
         const preset = CAMERA_PRESETS[st.avatar.camera] || CAMERA_PRESETS.waist;
         const cinemaDistMult = st.aspectMode === 'cinema' ? 1.24 : 1.0;
-        const targetFov = preset.fov ?? 32;
-        if (Math.abs(camera.fov - targetFov) > 0.05) {
-          camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 6, dt);
+        const leadRootIdle = sceneRefs.current.externalRig
+          ? sceneRefs.current.externalRig.root
+          : activeRig
+            ? activeRig.root
+            : null;
+        const fit = computeFrustumSafeFrame({
+          aspect: camera.aspect,
+          fovDeg: preset.fov ?? 33,
+          leadRoot: leadRootIdle,
+          secRoot: sceneRefs.current.secondaryRig?.root || null,
+          shotType: 'solo',
+          cameraMode: st.avatar.camera,
+          basePosZ: preset.pos[2] * cinemaDistMult,
+          baseTargetY: preset.target[1],
+        });
+        if (Math.abs(camera.fov - fit.fovDeg) > 0.05) {
+          camera.fov = THREE.MathUtils.damp(camera.fov, fit.fovDeg, 6, dt);
           camera.updateProjectionMatrix();
         }
-        _targetPos.set(preset.pos[0], preset.pos[1], preset.pos[2] * cinemaDistMult);
-        _targetLook.set(...preset.target);
+        const yOffset = fit.centerY - preset.target[1];
+        _targetPos.set(preset.pos[0] + fit.centerX, preset.pos[1] + yOffset, fit.safeZ);
+        _targetLook.set(fit.centerX, fit.centerY, preset.target[2]);
         camera.position.x = THREE.MathUtils.damp(camera.position.x, _targetPos.x, 6, dt);
         camera.position.y = THREE.MathUtils.damp(camera.position.y, _targetPos.y, 6, dt);
         camera.position.z = THREE.MathUtils.damp(camera.position.z, _targetPos.z, 6, dt);
         controls.target.x = THREE.MathUtils.damp(controls.target.x, _targetLook.x, 6, dt);
         controls.target.y = THREE.MathUtils.damp(controls.target.y, _targetLook.y, 6, dt);
         controls.target.z = THREE.MathUtils.damp(controls.target.z, _targetLook.z, 6, dt);
-        if (camera.position.distanceTo(_targetPos) < 0.015 && Math.abs(camera.fov - targetFov) < 0.1) {
-          camera.fov = targetFov;
+        if (camera.position.distanceTo(_targetPos) < 0.015 && Math.abs(camera.fov - fit.fovDeg) < 0.1) {
+          camera.fov = fit.fovDeg;
           camera.updateProjectionMatrix();
           sceneRefs.current.transitioningCamera = false;
         }
@@ -2284,13 +2561,18 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
         const moodMult =
           mood === 'excited' ? 1.28 : mood === 'dramatic' ? 1.18 : mood === 'thoughtful' ? 0.68 : mood === 'warm' ? 0.94 : 1.0;
         const g = st.avatar.gestureIntensity * moodMult;
-        const speaking = st.isPlaying;
+        const speaking = st.isPlaying || Boolean(sceneRefs.current.exportClockActive);
         const isSong = st.deliveryMode === 'song';
         const captionForExpr = activeMovieScene?.dialogue || st.activeCaption;
         const capStart = st.activeCaptionStartSec || 0;
         const capEnd = st.activeCaptionEndSec || 0;
-        const lipClock =
-          typeof st.captionTimeSec === 'number'
+        const liveClockState =
+          !sceneRefs.current.exportClockActive && st.playbackClockRef?.current?.active
+            ? st.playbackClockRef.current
+            : null;
+        const lipClock = liveClockState
+          ? liveClockState.timeSec
+          : typeof st.captionTimeSec === 'number'
             ? st.captionTimeSec
             : st.currentTimeSec > 0
               ? st.currentTimeSec
@@ -2307,6 +2589,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
           captionText: st.activeCaption || captionForExpr,
           isSpeaking: speaking,
           deliveryMode: st.deliveryMode,
+          language: st.avatar.language,
           formants: liveFormants,
           audioEnergyFallback: st.audioEnergy,
           cuesCache: cuesCacheRef.current,
@@ -2364,7 +2647,30 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
           expression: expr.activeExpression,
         });
 
+        const directorContextText = [
+          activeMovieScene?.stageDirection || '',
+          activeMovieScene?.dialogue || '',
+          st.activeCaption || '',
+          st.hookText || '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const directorSelection = selectAnimationForSituation({
+          expression: expr.activeExpression,
+          text: directorContextText,
+          mood,
+          speaking,
+          isSong,
+        });
+
         if (extRig) {
+          const shotType = activeMovieScene?.shotType || 'solo';
+          const extBaseX = shotType === 'two_shot' ? -0.52 : shotType === 'over_shoulder' ? 0.18 : 0;
+          const extBaseZ = shotType === 'over_shoulder' ? -0.08 : 0;
+          const extBaseYaw = shotType === 'two_shot' ? 0.24 : shotType === 'over_shoulder' ? -0.16 : 0;
+          extRig.root.position.x = THREE.MathUtils.damp(extRig.root.position.x, extBaseX, 5.2, dt);
+          extRig.root.position.z = THREE.MathUtils.damp(extRig.root.position.z, extBaseZ, 5.2, dt);
+          extRig.root.rotation.y = THREE.MathUtils.damp(extRig.root.rotation.y, extBaseYaw, 5.2, dt);
           extRig.update({
             dt,
             elapsed: simElapsed,
@@ -2375,20 +2681,22 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             isSong,
             expression: expr,
             visemeRig,
+            contextText: directorContextText,
+            mood,
           });
         } else if (activeRig) {
           const moodTiltZ = mood === 'thoughtful' ? 0.045 : mood === 'warm' ? -0.025 : 0;
           const shotType = activeMovieScene?.shotType || 'solo';
-          const baseX = shotType === 'two_shot' ? -0.42 : shotType === 'over_shoulder' ? 0.16 : 0;
+          const baseX = shotType === 'two_shot' ? -0.66 : shotType === 'over_shoulder' ? 0.22 : 0;
           const baseZ = shotType === 'over_shoulder' ? -0.1 : 0;
-          const baseYaw = shotType === 'two_shot' ? 0.28 : shotType === 'over_shoulder' ? -0.16 : 0;
-          const action = activeMovieScene
-            ? activeMovieScene.action ||
-              inferActionFromDirection(
-                `${activeMovieScene.stageDirection || ''} ${activeMovieScene.dialogue || ''}`,
-                st.movieSceneIndex
-              )
-            : 'idle_talk';
+          const baseYaw = shotType === 'two_shot' ? 0.24 : shotType === 'over_shoulder' ? -0.16 : 0;
+          const action = activeMovieScene?.action
+            ? activeMovieScene.action
+            : directorSelection.characterAction !== 'idle_talk'
+              ? directorSelection.characterAction
+              : activeMovieScene
+                ? inferActionFromDirection(directorContextText, st.movieSceneIndex)
+                : 'idle_talk';
           const walkDirection = activeMovieScene?.walkDirection || 'left_to_right';
 
           const genHandles = activeRig.root.userData.generatedRig as GeneratedRigHandles | undefined;
@@ -2410,7 +2718,9 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
                       ? 'think_nod'
                       : activeMovieScene && action === 'look_around'
                         ? 'look_scan'
-                        : genHandles.blueprint.animationProfile.defaultClip);
+                        : directorSelection.generatedClip !== 'idle_hero'
+                          ? directorSelection.generatedClip
+                          : genHandles.blueprint.animationProfile.defaultClip);
             applyGeneratedAvatarAnimations(activeRig, genHandles, {
               dt,
               elapsed: simElapsed,
@@ -2485,11 +2795,12 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
 
           // Animate curved 3D still-image portrait overlay (asymmetric blink, 15-viseme lip-sync, micro-expressions)
           activeRig.updatePortraitAnimation?.({
+            dt,
             blinkAmt: blinkWeight,
             blinkLeftAmt: primaryBlink.leftWeight,
             blinkRightAmt: primaryBlink.rightWeight,
             blinkGazeDip: primaryBlink.gazeDip,
-            jawOpenAmt: Math.max(expr.jawOpen, speaking ? lipOpen * 0.92 : 0),
+            jawOpenAmt: speaking ? visemeRig.jawOpen : expr.jawOpen,
             visemeRig,
             smile: expr.smile,
             frown: expr.frown,
@@ -2538,14 +2849,18 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
           );
           const upperZ = Math.max(-0.0008, Math.min(0.0035, puckerZ + tuckFF * 0.0008));
 
-          activeRig.mouthLower.position.y = THREE.MathUtils.damp(
+          const isClosureTarget = pressAmt > 0.32 || tuckFF > 0.4;
+          const lowerYTarget =
+            -openDrop + smileLift * 0.4 + tuckFF * 0.0036 + pressAmt * 0.0028 + chinTensionLift;
+          activeRig.mouthLower.position.y = dampVisemeWeight(
             activeRig.mouthLower.position.y,
-            -openDrop + smileLift * 0.4 + tuckFF * 0.0036 + pressAmt * 0.0028 + chinTensionLift,
-            26,
-            dt
+            lowerYTarget,
+            dt,
+            isClosureTarget ? 36 : 28,
+            18
           );
           activeRig.mouthLower.position.z = THREE.MathUtils.damp(activeRig.mouthLower.position.z, puckerZ, 24, dt);
-          activeRig.mouthLower.scale.x = THREE.MathUtils.damp(activeRig.mouthLower.scale.x, lipWidthTarget, 22, dt);
+          activeRig.mouthLower.scale.x = THREE.MathUtils.damp(activeRig.mouthLower.scale.x, lipWidthTarget, 24, dt);
           activeRig.mouthLower.rotation.z = THREE.MathUtils.damp(activeRig.mouthLower.rotation.z, smirkTilt * 0.72, 16, dt);
           activeRig.mouthLower.position.x = THREE.MathUtils.damp(
             activeRig.mouthLower.position.x,
@@ -2557,17 +2872,20 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             dt
           );
 
-          activeRig.mouthUpper.position.y = THREE.MathUtils.damp(
-            activeRig.mouthUpper.position.y,
+          const upperYTarget =
             Math.min(0.0046, expr.jawOpen * 0.0032 + upperSnarlLift) +
-              smileLift * 0.72 -
-              pressAmt * 0.0024 +
-              tuckFF * 0.0012,
-            26,
-            dt
+            smileLift * 0.72 -
+            pressAmt * 0.0024 +
+            tuckFF * 0.0012;
+          activeRig.mouthUpper.position.y = dampVisemeWeight(
+            activeRig.mouthUpper.position.y,
+            upperYTarget,
+            dt,
+            isClosureTarget ? 34 : 26,
+            18
           );
           activeRig.mouthUpper.position.z = THREE.MathUtils.damp(activeRig.mouthUpper.position.z, upperZ, 24, dt);
-          activeRig.mouthUpper.scale.x = THREE.MathUtils.damp(activeRig.mouthUpper.scale.x, lipWidthTarget, 22, dt);
+          activeRig.mouthUpper.scale.x = THREE.MathUtils.damp(activeRig.mouthUpper.scale.x, lipWidthTarget, 24, dt);
           activeRig.mouthUpper.rotation.z = THREE.MathUtils.damp(activeRig.mouthUpper.rotation.z, smirkTilt, 16, dt);
           activeRig.mouthUpper.position.x = Math.max(
             -0.0018,
@@ -2702,7 +3020,8 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
           const upperOpenOffset = -expr.eyeWiden * 0.08 + expr.eyeSquint * 0.1 + lidFollow;
           activeRig.eyelids.forEach((lid, idx) => {
             const bw = idx === 0 ? primaryBlink.leftWeight : primaryBlink.rightWeight;
-            lid.rotation.x = -0.08 + upperOpenOffset * (1 - bw) + bw * 0.88;
+            const restRotX = typeof lid.userData.restRotX === 'number' ? lid.userData.restRotX : -0.02;
+            lid.rotation.x = restRotX + upperOpenOffset * (1 - bw) + bw * 0.88;
           });
           if (activeRig.lowerEyelids) {
             const lowerLiftAngle = -expr.eyeSquint * 0.16 - expr.cheekSquint * 0.08 - expr.cheekLift * 0.05 + lidFollow * 0.24;
@@ -2749,7 +3068,10 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
           // Authentic cheek-raise & warm blush pulse on smiles, joy, and Duchenne squint
           if (activeRig.cheekNodes) {
             activeRig.cheekNodes.forEach((cheek, idx) => {
-              const restY = (cheek.userData.restY as number) || cheek.position.y;
+              const restY =
+                typeof cheek.userData.restY === 'number'
+                  ? cheek.userData.restY
+                  : cheek.position.y;
               cheek.position.y = THREE.MathUtils.damp(
                 cheek.position.y,
                 restY + expr.cheekLift * 0.008 + expr.cheekSquint * 0.0032,
@@ -2806,9 +3128,9 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
         // Animate secondary dialogue co-star with independent blinking, listening nods & warm mirroring
         if (secRig && secRig.root.visible) {
           const shotType = activeMovieScene?.shotType || 'two_shot';
-          const secBaseX = shotType === 'over_shoulder' ? -0.46 : 0.42;
-          const secBaseZ = shotType === 'over_shoulder' ? 0.56 : -0.04;
-          const secBaseYaw = shotType === 'over_shoulder' ? 2.42 : -0.34;
+          const secBaseX = shotType === 'over_shoulder' ? -0.58 : 0.66;
+          const secBaseZ = shotType === 'over_shoulder' ? 0.56 : -0.06;
+          const secBaseYaw = shotType === 'over_shoulder' ? 2.42 : -0.26;
           const secAction =
             activeMovieScene?.secondaryAction ||
             (activeMovieScene?.action === 'walk_across'
@@ -2898,6 +3220,16 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             });
           }
 
+          // Hard non-overlap guard so co-star and primary faces/shoulders never collide in two_shot scenes
+          const leadRoot = extRig ? extRig.root : activeRig ? activeRig.root : null;
+          if (leadRoot && shotType === 'two_shot') {
+            const dxLead = secRig.root.position.x - leadRoot.position.x;
+            const minSepX = 0.96;
+            if (Math.abs(dxLead) < minSepX) {
+              secRig.root.position.x = leadRoot.position.x + (dxLead >= 0 ? minSepX : -minSepX);
+            }
+          }
+
           const secBlinkWeight = stepBlinkState(
             secondaryBlink,
             dt,
@@ -2916,7 +3248,8 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
           const secOpenOffset = -secExpr.eyeWiden * 0.07 + secExpr.eyeSquint * 0.09 + secLidFollow;
           secRig.eyelids.forEach((lid, idx) => {
             const bw = idx === 0 ? secondaryBlink.leftWeight : secondaryBlink.rightWeight;
-            lid.rotation.x = -0.08 + secOpenOffset * (1 - bw) + bw * 0.86;
+            const restRotX = typeof lid.userData.restRotX === 'number' ? lid.userData.restRotX : -0.02;
+            lid.rotation.x = restRotX + secOpenOffset * (1 - bw) + bw * 0.86;
           });
           if (secRig.lowerEyelids) {
             const secLowerTarget = -secExpr.eyeSquint * 0.14 - secExpr.cheekSquint * 0.06 + secLidFollow * 0.2;
@@ -2976,6 +3309,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
             );
           }
           secRig.updatePortraitAnimation?.({
+            dt,
             blinkAmt: secBlinkWeight,
             blinkLeftAmt: secondaryBlink.leftWeight,
             blinkRightAmt: secondaryBlink.rightWeight,
@@ -3000,6 +3334,50 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
           secRig.teethArc.visible = false;
           if (secRig.lowerTeethArc) secRig.lowerTeethArc.visible = false;
           if (secRig.tongueMesh) secRig.tongueMesh.visible = false;
+        }
+
+        // Animate background crowd cast (school crowd / small group / pair) with natural offsets
+        if (sceneRefs.current.crowdGroup && sceneRefs.current.crowdGroup.visible) {
+          const isCheerMood = mood === 'excited';
+          sceneRefs.current.crowdRigs.forEach((cr, idx) => {
+            const phase = idx * 1.47 + 0.6;
+            const sway = Math.sin(simElapsed * 0.95 + phase) * 0.032;
+            const nod =
+              Math.sin(simElapsed * (speaking ? 2.6 : 1.15) + phase * 1.2) *
+              (speaking ? 0.055 : 0.025);
+            cr.bodyPivot.rotation.y = THREE.MathUtils.damp(cr.bodyPivot.rotation.y, sway, 4, dt);
+            cr.headPivot.rotation.x = THREE.MathUtils.damp(cr.headPivot.rotation.x, nod, 5, dt);
+            cr.headPivot.rotation.y = THREE.MathUtils.damp(
+              cr.headPivot.rotation.y,
+              Math.sin(simElapsed * 0.65 + phase) * 0.12,
+              4,
+              dt
+            );
+            const breathe = Math.sin(simElapsed * 1.9 + phase) * 0.008;
+            cr.bodyPivot.position.y = (cr.bodyPivot.userData.baseY || 0) + breathe;
+            if (isCheerMood && speaking) {
+              const armWave = Math.sin(simElapsed * 5.2 + phase) * 0.25;
+              cr.leftArmPivot.rotation.x = THREE.MathUtils.damp(cr.leftArmPivot.rotation.x, -0.55 + armWave, 5, dt);
+              cr.rightArmPivot.rotation.x = THREE.MathUtils.damp(cr.rightArmPivot.rotation.x, -0.55 - armWave, 5, dt);
+            } else {
+              cr.leftArmPivot.rotation.x = THREE.MathUtils.damp(cr.leftArmPivot.rotation.x, Math.sin(simElapsed * 1.3 + phase) * 0.04, 4, dt);
+              cr.rightArmPivot.rotation.x = THREE.MathUtils.damp(cr.rightArmPivot.rotation.x, -Math.sin(simElapsed * 1.3 + phase) * 0.04, 4, dt);
+            }
+          });
+          sceneRefs.current.crowdExternalRigs.forEach((extCr, idx) => {
+            const phase = idx * 1.9 + 1.1;
+            const blink = Math.max(0, Math.sin(simElapsed * 1.3 + phase) > 0.985 ? 1 : 0);
+            extCr.update({
+              dt,
+              elapsed: simElapsed + phase,
+              speaking: false,
+              lipOpen: 0,
+              blinkWeight: blink,
+              gestureIntensity: 0.72,
+              isSong: false,
+              mood: activeMovieScene?.mood || 'warm',
+            });
+          });
         }
 
         // Update animated procedural set props & custom environment lights
@@ -3092,6 +3470,14 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
         sceneRefs.current.externalRig.dispose();
         sceneRefs.current.externalRig = null;
       }
+      sceneRefs.current.crowdRigs.forEach((cr) => cr.dispose());
+      sceneRefs.current.crowdRigs = [];
+      sceneRefs.current.crowdExternalRigs.forEach((ecr) => ecr.dispose());
+      sceneRefs.current.crowdExternalRigs = [];
+      if (sceneRefs.current.crowdGroup) {
+        scene.remove(sceneRefs.current.crowdGroup);
+        sceneRefs.current.crowdGroup = null;
+      }
       floorTex.dispose();
       floorMat.dispose();
       floorGeo.dispose();
@@ -3179,7 +3565,7 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
         const message =
           err instanceof Error
             ? err.message
-            : 'Could not read that 3D model file. Please export a valid .glb, .gltf, or .vrm file.';
+            : 'Could not read that 3D model file. Please export a valid .glb, .gltf, .vrm, or .fbx file.';
         stateRef.current.onExternalAvatarError?.(message);
       });
 
@@ -3192,6 +3578,148 @@ export const ReelStage3D = forwardRef<ReelStage3DHandle, ReelStage3DProps>(funct
   useEffect(() => {
     sceneRefs.current.externalRig?.setFacingFlip(Boolean(externalAvatarFlip));
   }, [externalAvatarFlip]);
+
+  // Switch active animation clip on imported .fbx/.glb avatar (defaults to Auto emotion & word matching)
+  useEffect(() => {
+    const ext = sceneRefs.current.externalRig;
+    if (!ext) return;
+    if (!externalAvatarClip || externalAvatarClip === AUTO_CLIP_MODE) {
+      ext.setAutoAnimationMode(true);
+    } else {
+      ext.setAutoAnimationMode(false);
+      ext.setAnimationClip(externalAvatarClip);
+    }
+  }, [externalAvatarClip, externalAvatarFile]);
+
+  // Build lightweight staggered crowd extras (school crowd / small group / pair) mixing built-in & saved imported avatars
+  useEffect(() => {
+    const sr = sceneRefs.current;
+    const grp = sr.crowdGroup;
+    if (!grp) return;
+
+    const targetMode = crowdMode || 'off';
+    const extraFileSig = (crowdExtraFiles || [])
+      .filter((f) => f && f.name !== externalAvatarFile?.name)
+      .slice(0, 2)
+      .map((f) => `${f.name}:${f.size}`)
+      .join('|');
+    const key = `${targetMode}|${avatar.id}|${sr.isSoftwareGl ? 'sw' : 'hw'}|${extraFileSig}`;
+    if (key === sr.lastCrowdKey) return;
+    sr.lastCrowdKey = key;
+
+    // Dispose previous crowd cleanly
+    sr.crowdLoadToken += 1;
+    const token = sr.crowdLoadToken;
+    while (grp.children.length > 0) {
+      grp.remove(grp.children[0]);
+    }
+    sr.crowdRigs.forEach((r) => r.dispose());
+    sr.crowdRigs = [];
+    sr.crowdExternalRigs.forEach((r) => r.dispose());
+    sr.crowdExternalRigs = [];
+
+    if (targetMode === 'off') {
+      grp.visible = false;
+      return;
+    }
+
+    grp.visible = true;
+    const maxSlots =
+      targetMode === 'pair'
+        ? 1
+        : targetMode === 'small_group'
+          ? 3
+          : sr.isSoftwareGl
+            ? 3
+            : 5;
+
+    const slots: Array<{ x: number; z: number; rotY: number; scale: number }> =
+      targetMode === 'pair'
+        ? [{ x: 0.98, z: -0.72, rotY: -0.28, scale: 0.94 }]
+        : [
+            { x: -1.18, z: -0.98, rotY: 0.26, scale: 0.92 },
+            { x: 1.2, z: -0.95, rotY: -0.26, scale: 0.93 },
+            { x: -1.82, z: -1.52, rotY: 0.34, scale: 0.88 },
+            { x: 1.8, z: -1.48, rotY: -0.32, scale: 0.89 },
+            { x: -0.52, z: -2.18, rotY: 0.08, scale: 0.84 },
+          ];
+
+    const availableExtraFiles = (crowdExtraFiles || [])
+      .filter((f) => f && f.name !== externalAvatarFile?.name)
+      .slice(0, Math.min(2, maxSlots));
+
+    const palettePresets: Array<{
+      id: AvatarId;
+      primaryColor: string;
+      accentColor: string;
+      skinTone: string;
+      hairColor: string;
+    }> = [
+      { id: 'kai', primaryColor: '#2563EB', accentColor: '#38BDF8', skinTone: '#D6A47E', hairColor: '#231914' },
+      { id: 'mina', primaryColor: '#DB2777', accentColor: '#F9A8D4', skinTone: '#E8BE9E', hairColor: '#2C1D16' },
+      { id: 'rex', primaryColor: '#059669', accentColor: '#34D399', skinTone: '#B87E56', hairColor: '#1B1410' },
+      { id: 'nova', primaryColor: '#7C3AED', accentColor: '#C4B5FD', skinTone: '#DFB08A', hairColor: '#1E1612' },
+      { id: 'kai', primaryColor: '#D97706', accentColor: '#FCD34D', skinTone: '#C99068', hairColor: '#2A1D15' },
+    ];
+    const castChoices = palettePresets.filter((p, i) => !(i === 0 && p.id === avatar.id));
+
+    for (let i = 0; i < maxSlots; i += 1) {
+      const slot = slots[i];
+      if (!slot) break;
+      if (i < availableExtraFiles.length) {
+        const extraFile = availableExtraFiles[i];
+        loadExternalAvatarFromFile(extraFile, Math.min(4, sr.maxAniso || 4))
+          .then((loaded) => {
+            if (sr.crowdLoadToken !== token || !sr.crowdGroup) {
+              loaded.dispose();
+              return;
+            }
+            loaded.root.position.set(slot.x, 0, slot.z);
+            loaded.root.rotation.y = slot.rotY;
+            loaded.root.scale.setScalar(slot.scale);
+            loaded.root.traverse((obj) => {
+              if ((obj as THREE.Mesh).isMesh) {
+                obj.castShadow = false;
+              }
+            });
+            const defaultClip =
+              loaded.info.animationNames.find((n) => /idle|wave|nod/i.test(n)) ||
+              loaded.info.animationNames[0];
+            if (defaultClip) loaded.setAnimationClip(defaultClip);
+            sr.crowdGroup.add(loaded.root);
+            sr.crowdExternalRigs.push(loaded);
+          })
+          .catch(() => {
+            // Silently skip unloadable extra file in background crowd
+          });
+      } else {
+        const style = castChoices[i % castChoices.length] || palettePresets[i % palettePresets.length];
+        const cfg: AvatarConfig = {
+          ...avatar,
+          id: style.id,
+          primaryColor: style.primaryColor,
+          accentColor: style.accentColor,
+          skinTone: style.skinTone,
+          hairColor: style.hairColor,
+          realismMode: 'human',
+          portrait: undefined,
+          generatedBlueprint: undefined,
+        };
+        const extraRig = buildAvatarRig(cfg);
+        extraRig.root.position.set(slot.x, 0, slot.z);
+        extraRig.root.rotation.y = slot.rotY;
+        extraRig.root.scale.setScalar(slot.scale);
+        extraRig.bodyPivot.userData.baseY = extraRig.bodyPivot.position.y;
+        extraRig.root.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            obj.castShadow = false;
+          }
+        });
+        grp.add(extraRig.root);
+        sr.crowdRigs.push(extraRig);
+      }
+    }
+  }, [crowdMode, avatar.id, externalAvatarFile, crowdExtraFiles]);
 
   // Keep live viewport smooth and crisp while reserving full 4K UHD pixel density for exports
   useEffect(() => {

@@ -24,6 +24,7 @@ import type {
   WalkDirection,
 } from '../types/studio';
 import { pickExpressionForMood } from '../three/facialExpressions';
+import { pickStageForStory } from '../data/storyLocations';
 import { ensureMandatoryOutroScenes } from './outro';
 
 /**
@@ -709,11 +710,18 @@ export function buildLocalMovieStoryboard(
         : idx === beats.length - 1
           ? 'portrait'
           : SHOT_SEQUENCE[idx % SHOT_SEQUENCE.length];
-    const stage: StagePresetId = multiCast
-      ? STAGE_SEQUENCE[(primaryStageIdx + idx) % STAGE_SEQUENCE.length]
-      : idx % 2 === 0
-        ? primaryAvatar.stage
-        : STAGE_SEQUENCE[(primaryStageIdx + 1) % STAGE_SEQUENCE.length];
+    const storyContext = `${beats.join(' ')} ${dialogue}`;
+    const detectedStage = pickStageForStory(storyContext, undefined, primaryAvatar.stage);
+    const sceneSpecificStage = pickStageForStory(dialogue, undefined, detectedStage);
+    const stage: StagePresetId =
+      sceneSpecificStage !== primaryAvatar.stage &&
+      sceneSpecificStage !== 'obsidian_loft'
+        ? sceneSpecificStage
+        : multiCast
+          ? STAGE_SEQUENCE[(primaryStageIdx + idx) % STAGE_SEQUENCE.length]
+          : idx % 2 === 0
+            ? detectedStage
+            : primaryAvatar.stage;
     const cameraMove: CameraMove = MOVE_SEQUENCE[idx % MOVE_SEQUENCE.length];
     const mood: SceneMood =
       idx === 0

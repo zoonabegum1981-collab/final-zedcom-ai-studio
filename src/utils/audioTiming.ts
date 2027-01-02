@@ -1,14 +1,14 @@
 import type { MovieScene } from '../types/studio';
 
 /**
- * Tiny natural micro-gap between consecutive scenes (seconds).
- * Keeps scene cuts crisp and continuous with zero awkward dead air while avoiding harsh syllable clipping.
+ * Natural breathing pause between consecutive movie scenes (seconds).
+ * Keeps scene cuts crisp without clipping consonants, word tails, or human breath cadence.
  */
-export const SCENE_GAP_SEC = 0.06;
+export const SCENE_GAP_SEC = 0.02;
 
 const DEFAULT_SILENCE_THRESHOLD = 0.012; // ~ -38 dBFS
-const DEFAULT_LEAD_PAD_SEC = 0.03;
-const DEFAULT_TRAIL_PAD_SEC = 0.05;
+const DEFAULT_LEAD_PAD_SEC = 0.02;
+const DEFAULT_TRAIL_PAD_SEC = 0.04;
 
 function base64ToBytes(b64: string): Uint8Array {
   const clean = b64.replace(/^data:[^;]+;base64,/, '');

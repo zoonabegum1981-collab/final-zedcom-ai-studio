@@ -21,13 +21,36 @@ import {
   Trash2,
   Undo2,
   Upload,
+  Users,
   Volume2,
   Wand2,
   X,
 } from 'lucide-react';
 import { ReelStage3D, type ExportAudioOptions, type ReelStage3DHandle } from './ReelStage3D';
-import type { ExternalAvatarInfo } from '../three/loadExternalAvatar';
-import { FACE_EXPRESSION_PRESETS, type FaceExpressionPreset } from '../three/facialExpressions';
+import {
+  EXTERNAL_AVATAR_ACCEPT,
+  getExternalAvatarFormat,
+  isSupportedExternalAvatarFile,
+  type ExternalAvatarInfo,
+} from '../three/loadExternalAvatar';
+import { AUTO_CLIP_MODE } from '../three/emotionDirector';
+import {
+  buildAvatarPackReadme,
+  buildZipBlob,
+  formatFileSize,
+  triggerBlobDownload,
+  type ZipEntry,
+} from '../utils/zipBuilder';
+import {
+  deleteAvatarFileFromDb,
+  loadAllAvatarFilesFromDb,
+  saveAvatarFileToDb,
+} from '../utils/avatarLibraryDb';
+import {
+  FACE_EXPRESSION_PRESETS,
+  inferExpressionPresetFromText,
+  type FaceExpressionPreset,
+} from '../three/facialExpressions';
 import { EMPTY_FORMANTS, extractAudioFormantFeatures, type AudioFormantFeatures } from '../three/phoneticViseme';
 import { AvatarRigDrawer } from './AvatarRigDrawer';
 import { MovieScenesPanel } from './MovieScenesPanel';
@@ -55,6 +78,7 @@ import {
   type ExportQuickPresetId,
 } from '../data/cinematicFx';
 import { DEFAULT_STUDIO_LIGHTING } from '../data/studioLighting';
+import { FREE_READY_AVATARS, type FreeAvatarPreset } from '../data/freeAvatars';
 import {
   findPreferredSpeechVoice,
   getLanguageMeta,
@@ -72,7 +96,9 @@ import {
   SUBTITLE_COLOR_SWATCHES,
   SUBTITLE_HIGHLIGHT_PRESETS,
 } from '../data/subtitleStyles';
+import { pickStageForStory } from '../data/storyLocations';
 import {
+  buildAutoSfxPlanForScenes,
   pickSoundtrackMoodForMovie,
   renderProceduralSoundtrack,
   SOUNDTRACK_MOODS,
@@ -131,6 +157,7 @@ import type {
   CaptionStyle,
   CinematicFxConfig,
   ContentLanguage,
+  CrowdMode,
   DeliveryMode,
   GeneratedAvatarAnimClip,
   GeneratedAvatarBlueprint,
@@ -206,9 +233,15 @@ const QUICK_CAMERA_ANGLES: Array<{ id: CameraPreset; label: string }> = [
 ];
 
 const QUICK_STAGE_PRESETS: Array<{ id: AvatarConfig['stage']; label: string; swatch: string; accent: string }> = [
+  { id: 'haunted_jungle', label: 'Haunted Jungle', swatch: '#07110D', accent: '#5EEAD4' },
+  { id: 'haunted_house', label: 'Haunted House', swatch: '#0A0F18', accent: '#93C5FD' },
+  { id: 'school_classroom', label: 'Classroom', swatch: '#D9D5C7', accent: '#D97706' },
+  { id: 'indian_street', label: 'Market Street', swatch: '#1D1410', accent: '#F59E0B' },
+  { id: 'royal_palace', label: 'Royal Palace', swatch: '#18110B', accent: '#FBBF24' },
+  { id: 'space_station', label: 'Space Station', swatch: '#070E19', accent: '#38BDF8' },
   { id: 'cyber_neon', label: 'Cyber Neon City', swatch: '#09091A', accent: '#F43F8E' },
-  { id: 'zen_garden', label: 'Zen Temple Garden', swatch: '#CFD8CE', accent: '#A93226' },
-  { id: 'obsidian_loft', label: 'Obsidian Tech Loft', swatch: '#0E1116', accent: '#60A5FA' },
+  { id: 'zen_garden', label: 'Zen Garden', swatch: '#CFD8CE', accent: '#A93226' },
+  { id: 'obsidian_loft', label: 'Tech Loft', swatch: '#0E1116', accent: '#60A5FA' },
 ];
 
 const CAPTION_OPTIONS: Array<{ id: CaptionStyle; label: string }> = [
@@ -276,10 +309,28 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     data: Uint8Array<ArrayBuffer>;
   } | null>(null);
   const audioFormantRef = useRef<AudioFormantFeatures>(EMPTY_FORMANTS);
+  const liveLipClockRef = useRef<{ active: boolean; timeSec: number }>({
+    active: false,
+    timeSec: 0,
+  });
   const prevEnergyRef = useRef(0);
-  const ttsPulseRef = useRef<{ energy: number; onset: number; updatedAtMs: number }>({
+  const ttsPulseRef = useRef<{
+    energy: number;
+    onset: number;
+    low: number;
+    f1: number;
+    f2Low: number;
+    f2High: number;
+    sibilance: number;
+    updatedAtMs: number;
+  }>({
     energy: 0,
     onset: 0,
+    low: 0,
+    f1: 0,
+    f2Low: 0,
+    f2High: 0,
+    sibilance: 0,
     updatedAtMs: 0,
   });
   const utterSceneIdRef = useRef<string | null>(null);
@@ -305,13 +356,43 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     }
   };
   const attachTtsSyncCallbacks = (utter: SpeechSynthesisUtterance, sceneId?: string) => {
-    const pulse = (energy: number, onset: number) => {
-      ttsPulseRef.current = { energy, onset, updatedAtMs: performance.now() };
+    const pulse = (
+      energy: number,
+      onset: number,
+      hint?: { low?: number; f1?: number; f2Low?: number; f2High?: number; sibilance?: number }
+    ) => {
+      ttsPulseRef.current = {
+        energy,
+        onset,
+        low: hint?.low ?? energy * 0.55,
+        f1: hint?.f1 ?? energy * 0.65,
+        f2Low: hint?.f2Low ?? energy * 0.4,
+        f2High: hint?.f2High ?? energy * 0.45,
+        sibilance: hint?.sibilance ?? energy * 0.14,
+        updatedAtMs: performance.now(),
+      };
     };
     utterSceneIdRef.current = sceneId ?? null;
     clearTtsAdvanceTimer();
     utter.onstart = () => pulse(0.62, 0.72);
-    utter.onboundary = () => pulse(0.76, 0.92);
+    utter.onboundary = (event: SpeechSynthesisEvent) => {
+      const idx = typeof event.charIndex === 'number' ? Math.max(0, event.charIndex) : 0;
+      const len = typeof event.charLength === 'number' && event.charLength > 0 ? event.charLength : 2;
+      const slice = (utter.text || '').slice(idx, idx + Math.max(1, len)).toLowerCase();
+      if (/^[pbmपफबभमپبم]/.test(slice)) {
+        pulse(0.7, 0.96, { low: 0.78, f1: 0.22, sibilance: 0.08 });
+      } else if (/^(sh|ch|s|z|f|v|स|श|च|س|ش|ف)/.test(slice)) {
+        pulse(0.68, 0.58, { f1: 0.26, f2High: 0.72, sibilance: 0.76 });
+      } else if (/^[ouउऊओऔو]/.test(slice)) {
+        pulse(0.78, 0.66, { f1: 0.58, f2Low: 0.82, f2High: 0.22, sibilance: 0.1 });
+      } else if (/^[eiइईएऐےی]/.test(slice)) {
+        pulse(0.76, 0.64, { f1: 0.42, f2Low: 0.24, f2High: 0.84, sibilance: 0.14 });
+      } else if (/^[aअआاآ]/.test(slice)) {
+        pulse(0.84, 0.74, { f1: 0.88, f2Low: 0.48, f2High: 0.34, sibilance: 0.08 });
+      } else {
+        pulse(0.74, 0.82);
+      }
+    };
     utter.onend = () => {
       pulse(0, 0);
       if (sceneId && utterSceneIdRef.current === sceneId) {
@@ -453,9 +534,38 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
   const [exportScenesOverride, setExportScenesOverride] = useState<MovieScene[] | null>(null);
   const externalFileInputRef = useRef<HTMLInputElement | null>(null);
   const [externalAvatarFile, setExternalAvatarFile] = useState<File | null>(null);
+  const [externalAvatarLibrary, setExternalAvatarLibrary] = useState<File[]>([]);
   const [externalAvatarInfo, setExternalAvatarInfo] = useState<ExternalAvatarInfo | null>(null);
   const [externalAvatarFlip, setExternalAvatarFlip] = useState(false);
+  const [externalAvatarClip, setExternalAvatarClip] = useState<string>(AUTO_CLIP_MODE);
   const [externalAvatarLoading, setExternalAvatarLoading] = useState(false);
+  const [exportingAvatarGlb, setExportingAvatarGlb] = useState(false);
+  const [exportingAvatarZip, setExportingAvatarZip] = useState(false);
+  const [loadingFreeAvatarId, setLoadingFreeAvatarId] = useState<string | null>(null);
+
+  // Hydrate saved imported .fbx / .glb / .vrm avatars from IndexedDB on mount
+  useEffect(() => {
+    let active = true;
+    loadAllAvatarFilesFromDb()
+      .then((savedFiles) => {
+        if (!active || savedFiles.length === 0) return;
+        setExternalAvatarLibrary((prev) => {
+          const next = [...prev];
+          for (const file of savedFiles) {
+            if (!next.some((f) => f.name.toLowerCase() === file.name.toLowerCase())) {
+              next.push(file);
+            }
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        // Ignore IndexedDB unavailability
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -1319,6 +1429,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     if (!isPlaying || exporting) {
       setAudioEnergy(0);
       audioFormantRef.current = EMPTY_FORMANTS;
+      liveLipClockRef.current.active = false;
       prevEnergyRef.current = 0;
       return;
     }
@@ -1338,6 +1449,24 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         el && !el.paused && !el.ended && el.readyState >= 2 && hasSceneAudio
       );
 
+      // Update continuous sub-frame lip-sync clock every rAF (zero React re-renders!)
+      const frameAnchor = wallClockAnchorRef.current;
+      const frameWallTime = frameAnchor.startTimeSec + (now - frameAnchor.startedAtMs) / 1000;
+      if (audioPlaying && el && el.currentTime > 0.005) {
+        liveLipClockRef.current = {
+          active: true,
+          timeSec: el.currentTime,
+        };
+      } else {
+        const localWall = isMovieActive
+          ? Math.max(0, frameWallTime - activeSceneStartRef.current)
+          : frameWallTime;
+        liveLipClockRef.current = {
+          active: true,
+          timeSec: localWall,
+        };
+      }
+
       // Extract real-time phonetic formants every animation frame with zero React re-renders
       if (audioPlaying && analyserRef.current && analyserRef.current.ctx.state === 'running') {
         const { analyser, data } = analyserRef.current;
@@ -1351,15 +1480,16 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       ) {
         const ageSec = Math.max(0, (now - ttsPulseRef.current.updatedAtMs) / 1000);
         const decay = Math.exp(-ageSec * 5.2);
-        const energy = Math.max(0.14, ttsPulseRef.current.energy * decay + Math.abs(Math.sin(now * 0.014)) * 0.16);
-        const onset = ageSec < 0.14 ? ttsPulseRef.current.onset * (1 - ageSec / 0.14) : 0;
+        const tp = ttsPulseRef.current;
+        const energy = Math.max(0.14, tp.energy * decay + Math.abs(Math.sin(now * 0.014)) * 0.14);
+        const onset = ageSec < 0.12 ? tp.onset * (1 - ageSec / 0.12) : 0;
         audioFormantRef.current = {
           energy,
-          low: energy * 0.65,
-          f1: energy * 0.72,
-          f2Low: energy * 0.45,
-          f2High: energy * 0.55,
-          sibilance: energy * 0.22,
+          low: Math.min(1, tp.low * decay + energy * 0.18),
+          f1: Math.min(1, tp.f1 * decay + energy * 0.22),
+          f2Low: Math.min(1, tp.f2Low * decay + energy * 0.14),
+          f2High: Math.min(1, tp.f2High * decay + energy * 0.14),
+          sibilance: Math.min(1, tp.sibilance * decay),
           onset,
           active: true,
         };
@@ -1367,14 +1497,14 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         audioFormantRef.current = EMPTY_FORMANTS;
       }
 
-      // Lookahead seamless scene cut when WAV clip is within 25ms of ending
+      // Lookahead seamless scene cut when WAV clip is within 55ms of ending (zero dead pause)
       if (
         isMovieActive &&
         audioPlaying &&
         el &&
         Number.isFinite(el.duration) &&
         el.duration > 0.35 &&
-        el.currentTime >= el.duration - 0.025
+        el.currentTime >= el.duration - 0.055
       ) {
         advanceSceneHandlerRef.current();
       }
@@ -1456,7 +1586,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       const pitchShifter = createPitchShifterNode(ctx, activePlaybackVoiceTone.pitch);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.42;
+      analyser.smoothingTimeConstant = 0.28;
       source.connect(pitchShifter.input);
       pitchShifter.output.connect(analyser);
       analyser.connect(ctx.destination);
@@ -1766,6 +1896,223 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     onNotify('Applied facial rig style & PBR finish to all cast members.', 'success');
   };
 
+  const getAvatarSlug = () => {
+    const raw = externalAvatarInfo?.fileName
+      ? externalAvatarInfo.fileName.replace(/\.(glb|gltf|vrm|fbx)$/i, '')
+      : activeReel.avatar.generatedBlueprint?.name || activeReel.avatar.id || 'zedcom-avatar';
+    return raw.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'zedcom-avatar';
+  };
+
+  const handleImportExternalAvatarFiles = (files: FileList | File[]) => {
+    const list = Array.from(files);
+    if (list.length === 0) return;
+
+    const valid: File[] = [];
+    let skippedUnsupported = 0;
+    let skippedOversize = 0;
+
+    for (const file of list) {
+      if (!isSupportedExternalAvatarFile(file.name)) {
+        skippedUnsupported += 1;
+        continue;
+      }
+      if (file.size > 120 * 1024 * 1024) {
+        skippedOversize += 1;
+        continue;
+      }
+      valid.push(file);
+    }
+
+    if (skippedUnsupported > 0) {
+      onNotify(
+        'Only .fbx, .glb, .gltf, and .vrm 3D avatar files are supported.',
+        valid.length > 0 ? 'info' : 'error'
+      );
+    }
+    if (skippedOversize > 0) {
+      onNotify(
+        'Each 3D avatar file must be under 120 MB for smooth browser playback.',
+        valid.length > 0 ? 'info' : 'error'
+      );
+    }
+    if (valid.length === 0) return;
+
+    setExternalAvatarLibrary((prev) => {
+      const next = [...prev];
+      for (const file of valid) {
+        const existingIdx = next.findIndex(
+          (item) => item.name.toLowerCase() === file.name.toLowerCase()
+        );
+        if (existingIdx >= 0) {
+          next[existingIdx] = file;
+        } else {
+          next.push(file);
+        }
+        // Persist imported avatar file to IndexedDB so it stays available after reload
+        void saveAvatarFileToDb(file);
+      }
+      return next;
+    });
+
+    const latest = valid[valid.length - 1];
+    setExternalAvatarLoading(true);
+    setExternalAvatarFlip(false);
+    setExternalAvatarClip(AUTO_CLIP_MODE);
+    setExternalAvatarFile(latest);
+
+    if (valid.length > 1) {
+      onNotify(`Saved ${valid.length} auto-animated 3D avatars to library. Loading ${latest.name}…`, 'info');
+    }
+  };
+
+  const handleLoadFreeAvatar = async (preset: FreeAvatarPreset) => {
+    if (loadingFreeAvatarId || externalAvatarLoading) return;
+    const cached = externalAvatarLibrary.find(
+      (item) => item.name.toLowerCase() === preset.fileName.toLowerCase()
+    );
+    if (cached) {
+      setExternalAvatarLoading(true);
+      setExternalAvatarFlip(false);
+      setExternalAvatarFile(cached);
+      onNotify(`Loaded ${preset.name} onto the 3D stage.`, 'success');
+      return;
+    }
+
+    setLoadingFreeAvatarId(preset.id);
+    try {
+      const response = await fetch(preset.url);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const blob = await response.blob();
+      const file = new File([blob], preset.fileName, { type: 'model/gltf-binary' });
+      handleImportExternalAvatarFiles([file]);
+      onNotify(`Imported ${preset.name} (${preset.sourceLabel}) and added it to your pack.`, 'success');
+    } catch {
+      onNotify(`Could not load ${preset.name}. Please try again.`, 'error');
+    } finally {
+      setLoadingFreeAvatarId(null);
+    }
+  };
+
+  const handleRemoveExternalAvatarFromLibrary = (fileName: string) => {
+    setExternalAvatarLibrary((prev) => prev.filter((item) => item.name !== fileName));
+    void deleteAvatarFileFromDb(fileName);
+    if (externalAvatarFile?.name === fileName) {
+      setExternalAvatarFile(null);
+      setExternalAvatarInfo(null);
+      setExternalAvatarFlip(false);
+      setExternalAvatarClip(AUTO_CLIP_MODE);
+    }
+  };
+
+  const handleDownloadActiveAvatarGlb = async () => {
+    if (!stageRef.current) {
+      onNotify('3D stage is still loading. Try again in a moment.', 'error');
+      return;
+    }
+    setExportingAvatarGlb(true);
+    try {
+      const blob = await stageRef.current.exportActiveAvatarGlb();
+      const filename = `${getAvatarSlug()}.glb`;
+      triggerBlobDownload(blob, filename);
+      onNotify(`Exported 3D avatar as ${filename} (${formatFileSize(blob.size)}).`, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not export active 3D avatar as .glb.';
+      onNotify(msg, 'error');
+    } finally {
+      setExportingAvatarGlb(false);
+    }
+  };
+
+  const handleDownloadAvatarPackZip = async () => {
+    setExportingAvatarZip(true);
+    try {
+      const entries: ZipEntry[] = [];
+      const manifest: Array<{ path: string; format: string; sizeBytes: number; note?: string }> = [];
+      const usedNames = new Set<string>();
+
+      for (const file of externalAvatarLibrary) {
+        const buffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        const safeName = file.name.replace(/[\\/]+/g, '_');
+        usedNames.add(safeName.toLowerCase());
+        const fmt = getExternalAvatarFormat(file.name) || 'bin';
+        const archivePath = `models/${safeName}`;
+        entries.push({
+          name: archivePath,
+          data: bytes,
+          modified: new Date(file.lastModified || Date.now()),
+        });
+        manifest.push({
+          path: archivePath,
+          format: fmt,
+          sizeBytes: bytes.byteLength,
+          note: fmt === 'fbx' ? 'Imported FBX avatar' : `Imported ${fmt.toUpperCase()} avatar`,
+        });
+      }
+
+      // Also include a fresh .glb export of the active avatar (built-in or converted from .fbx)
+      // when there are no .glb files yet or when a built-in avatar is currently active.
+      const hasAnyGlbInLibrary = externalAvatarLibrary.some(
+        (f) => getExternalAvatarFormat(f.name) === 'glb'
+      );
+      if (stageRef.current && (!externalAvatarFile || !hasAnyGlbInLibrary)) {
+        try {
+          const glbBlob = await stageRef.current.exportActiveAvatarGlb();
+          const glbBytes = new Uint8Array(await glbBlob.arrayBuffer());
+          const baseSlug = getAvatarSlug();
+          let glbName = `${baseSlug}.glb`;
+          if (usedNames.has(glbName.toLowerCase())) {
+            glbName = `${baseSlug}-exported.glb`;
+          }
+          const archivePath = `models/${glbName}`;
+          entries.push({
+            name: archivePath,
+            data: glbBytes,
+            modified: new Date(),
+          });
+          manifest.push({
+            path: archivePath,
+            format: 'glb',
+            sizeBytes: glbBytes.byteLength,
+            note: externalAvatarFile
+              ? `GLB export of active ${externalAvatarInfo?.format.toUpperCase() || '3D'} avatar`
+              : 'Exported active studio 3D avatar',
+          });
+        } catch (exportErr) {
+          if (entries.length === 0) {
+            throw exportErr;
+          }
+        }
+      }
+
+      if (entries.length === 0) {
+        onNotify('No 3D avatar files available to package yet.', 'error');
+        return;
+      }
+
+      entries.push({
+        name: 'README.txt',
+        data: buildAvatarPackReadme(manifest),
+        modified: new Date(),
+      });
+
+      const zipBlob = buildZipBlob(entries);
+      const zipName = `zedcom-3d-avatars-${getAvatarSlug()}.zip`;
+      triggerBlobDownload(zipBlob, zipName);
+      onNotify(
+        `Downloaded ${zipName} with ${manifest.length} model file${manifest.length > 1 ? 's' : ''} (${formatFileSize(zipBlob.size)}).`,
+        'success'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not build avatar .zip package.';
+      onNotify(msg, 'error');
+    } finally {
+      setExportingAvatarZip(false);
+    }
+  };
+
   const handleMakePrimaryHost = (characterId: AvatarId) => {
     if (externalAvatarFile) {
       setExternalAvatarFile(null);
@@ -1829,26 +2176,52 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       savedCustomAvatars
     );
     const savedBlueprint = patch.generatedBlueprint
-      ? { ...patch.generatedBlueprint, name: uniqueLabel }
+      ? {
+          ...patch.generatedBlueprint,
+          name: uniqueLabel,
+          faceOverlayMode: 'sculpted_3d' as const,
+        }
       : undefined;
     const savedPortrait = patch.portrait
-      ? { ...patch.portrait, label: uniqueLabel }
+      ? {
+          ...patch.portrait,
+          label: uniqueLabel,
+          mode: 'sculpted_clone' as const,
+        }
       : undefined;
     const enrichedPatch: Partial<AvatarConfig> = {
       ...patch,
       id: targetId,
       realismMode: 'human',
+      facialHair: patch.facialHair ?? 'none',
       ...(savedBlueprint ? { generatedBlueprint: savedBlueprint } : {}),
       ...(savedPortrait ? { portrait: savedPortrait } : {}),
     };
 
+    // Build a clean standalone AvatarConfig (never merge old avatar face/style traits)
     const mergedAvatar: AvatarConfig = {
-      ...activeReel.avatar,
-      ...enrichedPatch,
       id: targetId,
+      primaryColor: enrichedPatch.primaryColor || '#2563EB',
+      accentColor: enrichedPatch.accentColor || '#E5484D',
+      skinTone: enrichedPatch.skinTone || '#D4A582',
+      hairColor: enrichedPatch.hairColor || '#2C221E',
+      eyeColor: enrichedPatch.eyeColor || '#4A3423',
+      facialHair: enrichedPatch.facialHair || 'none',
+      realismMode: 'human',
+      skinFinish: enrichedPatch.skinFinish || 'natural',
+      skinWarmth: enrichedPatch.skinWarmth,
+      skinDetail: enrichedPatch.skinDetail,
+      hairGloss: enrichedPatch.hairGloss,
+      eyeSparkle: enrichedPatch.eyeSparkle,
+      gestureIntensity: enrichedPatch.gestureIntensity ?? 0.9,
+      voice: enrichedPatch.voice || activeReel.avatar.voice,
+      voiceStyle: enrichedPatch.voiceStyle || activeReel.avatar.voiceStyle,
       stage: activeReel.avatar.stage,
       camera: activeReel.avatar.camera,
+      language: activeReel.avatar.language,
       characterVoiceTones: activeReel.avatar.characterVoiceTones,
+      ...(savedBlueprint ? { generatedBlueprint: savedBlueprint } : {}),
+      ...(savedPortrait ? { portrait: savedPortrait } : {}),
     };
 
     const nextScenes =
@@ -1922,20 +2295,41 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       setExternalAvatarFlip(false);
     }
     const targetId = item.patch.id || item.baseAvatarId || activeReel.avatar.id;
+    const normalizedBlueprint = item.patch.generatedBlueprint
+      ? { ...item.patch.generatedBlueprint, faceOverlayMode: 'sculpted_3d' as const }
+      : undefined;
+    const normalizedPortrait = item.patch.portrait
+      ? { ...item.patch.portrait, mode: 'sculpted_clone' as const }
+      : undefined;
     onUpdateReel({
       ...activeReel,
       avatar: {
-        ...activeReel.avatar,
-        ...item.patch,
         id: targetId,
+        primaryColor: item.patch.primaryColor || '#2563EB',
+        accentColor: item.patch.accentColor || '#E5484D',
+        skinTone: item.patch.skinTone || '#D4A582',
+        hairColor: item.patch.hairColor || '#2C221E',
+        eyeColor: item.patch.eyeColor || '#4A3423',
+        facialHair: item.patch.facialHair || 'none',
         realismMode: item.patch.realismMode || 'human',
+        skinFinish: item.patch.skinFinish || 'natural',
+        skinWarmth: item.patch.skinWarmth,
+        skinDetail: item.patch.skinDetail,
+        hairGloss: item.patch.hairGloss,
+        eyeSparkle: item.patch.eyeSparkle,
+        gestureIntensity: item.patch.gestureIntensity ?? 0.9,
+        voice: item.patch.voice || activeReel.avatar.voice,
+        voiceStyle: item.patch.voiceStyle || activeReel.avatar.voiceStyle,
         stage: activeReel.avatar.stage,
         camera: activeReel.avatar.camera,
+        language: activeReel.avatar.language,
         characterVoiceTones: activeReel.avatar.characterVoiceTones,
+        ...(normalizedBlueprint ? { generatedBlueprint: normalizedBlueprint } : {}),
+        ...(normalizedPortrait ? { portrait: normalizedPortrait } : {}),
       },
     });
-    setPreviewAnimClip(item.patch.generatedBlueprint?.animationProfile.defaultClip || null);
-    onNotify(`Loaded "${item.label}" human 3D avatar onto the stage.`, 'success');
+    setPreviewAnimClip(normalizedBlueprint?.animationProfile.defaultClip || null);
+    onNotify(`Loaded standalone "${item.label}" 3D avatar onto the stage.`, 'success');
   };
 
   const handleUpdateGeneratedBlueprint = (
@@ -2005,15 +2399,15 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     try {
       const { dna, patch } = await convertImageFileToCharacterDna(
         file,
-        'photo_face',
+        'sculpted_clone',
         existingAvatarSignatures
       );
       handleApplyConvertedAvatar(patch, dna.characterLabel, dna.source, true);
       setTab('avatar');
       onNotify(
         movieScenes.length > 0
-          ? `Converted "${dna.characterLabel}" to 3D and applied to all ${movieScenes.length} scenes.`
-          : `Converted "${dna.characterLabel}" to a live 3D avatar — ready for video.`,
+          ? `Created standalone 3D "${dna.characterLabel}" avatar from scratch and applied to all ${movieScenes.length} scenes.`
+          : `Created standalone 3D "${dna.characterLabel}" avatar from scratch — ready for video.`,
         'success'
       );
     } catch (err: unknown) {
@@ -2061,13 +2455,15 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       const naturalBaseStyle =
         deliveryMode === 'song'
           ? activeReel.avatar.voiceStyle
-          : `${activeReel.avatar.voiceStyle}, natural human conversational tone, realistic warmth and phrasing`;
+          : `${activeReel.avatar.voiceStyle}, natural expressive human actor with realistic warmth, subtle breaths, and unhurried phrasing`;
+      const detectedEmotion = inferExpressionPresetFromText(scriptWithOutro) || undefined;
       const res = await fetch('/api/ai/voiceover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: scriptWithOutro,
           voice: activeReel.avatar.voice,
+          emotion: detectedEmotion,
           style: buildVoiceToneStyleHint(naturalBaseStyle, tone),
           language,
           deliveryMode,
@@ -2214,6 +2610,26 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       !audioMix.muted && (Boolean(activeTrackIdForPlayback) || useAutoBg)
         ? effectiveBgMusicUrl || soundtrackUrl || null
         : null;
+    const resolvedSfxCues =
+      !audioMix.muted && activeReel.sfxCues && activeReel.sfxCues.length > 0
+        ? activeReel.sfxCues
+        : !audioMix.muted
+          ? buildAutoSfxPlanForScenes(
+              scenesToUse.length > 0
+                ? scenesToUse
+                : [
+                    {
+                      mood: 'confident',
+                      title: activeReel.title,
+                      dialogue: effectiveScript,
+                      durationSec: baseDurationSec,
+                    },
+                  ],
+              `${activeReel.niche} ${activeReel.title} ${activeReel.hook} ${
+                activeReel.crowdMode === 'school_crowd' ? 'school crowd' : ''
+              }`
+            )
+          : undefined;
     return {
       sceneAudioClips: clips.length > 0 ? clips : undefined,
       sceneMoods: sceneMoods.length > 0 ? sceneMoods : undefined,
@@ -2227,8 +2643,8 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       fadeInSec: audioMix.fadeInSec,
       fadeOutSec: audioMix.fadeOutSec,
       includeAmbientScore: (includeAmbient || useAutoBg) && !musicUrlToBake,
-      includeAutoSfx: !audioMix.muted && autoMovieAudio && scenesToUse.length > 0,
-      sfxCues: !audioMix.muted ? activeReel.sfxCues : undefined,
+      includeAutoSfx: !audioMix.muted && (autoMovieAudio || scenesToUse.length > 0),
+      sfxCues: resolvedSfxCues,
       uploadSafeBitrate,
     };
   };
@@ -2289,9 +2705,16 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         )
       );
 
+      audioRef.current?.pause();
+      bgMusicRef.current?.pause();
+      if (liveBedActiveRef.current) {
+        stopLiveAmbientBed();
+        liveBedActiveRef.current = false;
+      }
+      cancelSpeechSynthesis();
       setExporting(true);
       setExportPct(0);
-      setIsPlaying(true);
+      setIsPlaying(false);
       setCurrentTime(0);
       lastSpokenSceneRef.current = null;
       try {
@@ -2325,9 +2748,18 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
     if (!stageRef.current || exporting) return;
     const prevTime = currentTime;
     const wasPlaying = isPlaying;
+    audioRef.current?.pause();
+    bgMusicRef.current?.pause();
+    if (liveBedActiveRef.current) {
+      stopLiveAmbientBed();
+      liveBedActiveRef.current = false;
+    }
+    cancelSpeechSynthesis();
+    lastSpokenSceneRef.current = null;
     setExporting(true);
     setExportPct(0);
-    setIsPlaying(true);
+    setIsPlaying(false);
+    setCurrentTime(0);
     let preparedExportScenes = isMovieActive
       ? ensureMandatoryOutroScenes(movieScenes, {
           characterId: activeReel.avatar.id,
@@ -2624,7 +3056,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         audioBase64: undefined,
         avatar: {
           ...activeReel.avatar,
-          realismMode: 'stylized',
+          realismMode: activeReel.avatar.realismMode || 'human',
         },
         movieScenes: scenes,
         cinematicFx: { ...cinematicFx, transition: 'seamless_glide' },
@@ -2763,17 +3195,20 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
       : resolveCharacterVoiceTone(activeReel.avatar, scene.characterId);
     const baseStyle = `${
       scene.mood === 'dramatic'
-        ? 'Natural, grounded dramatic human storyteller'
+        ? 'Natural, grounded dramatic human film actor'
         : scene.mood === 'excited'
           ? 'Warm, genuine upbeat human speaker'
           : activeReel.avatar.voiceStyle
-    }, authentic conversational voice, natural breathing and smooth pacing without robotic pauses`;
+    }, authentic conversational voice with natural breathing pauses and expressive emotional inflection`;
+    const detectedEmotion = inferExpressionPresetFromText(scene.dialogue) || undefined;
     const res = await fetch('/api/ai/voiceover', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         text: scene.dialogue,
         voice: scene.voice,
+        mood: scene.mood,
+        emotion: detectedEmotion,
         style: buildVoiceToneStyleHint(baseStyle, scTone),
         language,
         deliveryMode,
@@ -2878,6 +3313,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
           lastAudioSrcKeyRef.current = '';
         }}
         onEnded={() => {
+          if (exporting) return;
           if (isMovieActive) {
             advanceSceneHandlerRef.current(activeMovieInfo?.scene.id);
           } else {
@@ -3100,6 +3536,7 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
             activeCaptionStartSec={activeCueMeta.startSec}
             activeCaptionEndSec={activeCueMeta.endSec}
             captionTimeSec={activeCueMeta.timeSec}
+            playbackClockRef={liveLipClockRef}
             hookText={activeReel.hook}
             audioEnergy={audioEnergy}
             audioFormantRef={audioFormantRef}
@@ -3118,18 +3555,32 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
             sfxCues={audioMix.muted ? undefined : activeReel.sfxCues}
             externalAvatarFile={externalAvatarFile}
             externalAvatarFlip={externalAvatarFlip}
+            externalAvatarClip={externalAvatarClip}
+            crowdMode={activeReel.crowdMode || 'off'}
+            crowdExtraFiles={externalAvatarLibrary}
             characterOverrides={activeReel.characterOverrides}
             onExternalAvatarLoaded={(info) => {
               setExternalAvatarLoading(false);
               setExternalAvatarInfo(info);
               if (info) {
-                onNotify(`Loaded custom 3D character: ${info.fileName}`, 'success');
+                setExternalAvatarClip(AUTO_CLIP_MODE);
+                onNotify(
+                  `Loaded & saved ${info.fileName}${
+                    info.autoAnimated
+                      ? ` · Auto-generated ${info.animationCount} emotional animations`
+                      : info.animationCount > 0
+                        ? ` · ${info.animationCount} animation clips ready`
+                        : ''
+                  }`,
+                  'success'
+                );
               }
             }}
             onExternalAvatarError={(msg) => {
               setExternalAvatarLoading(false);
               setExternalAvatarFile(null);
               setExternalAvatarInfo(null);
+              setExternalAvatarClip(AUTO_CLIP_MODE);
               onNotify(msg, 'error');
             }}
           />
@@ -3178,6 +3629,53 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
           </div>
         </div>
 
+        {/* Cast & Crowd Mode Selector (Solo / Pair / Small Group / School Crowd) */}
+        <div
+          className={`mx-auto w-full rounded-xl border border-white/10 bg-[#11161F] px-3 py-2.5 ${
+            aspectMode === 'cinema' ? 'max-w-[540px]' : 'max-w-[380px]'
+          }`}
+          data-testid="crowd-mode-selector"
+        >
+          <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-400">
+            <span className="inline-flex items-center gap-1.5 font-medium text-slate-300">
+              <Users className="h-3.5 w-3.5 text-[#E5484D]" />
+              Cast &amp; Crowd Mode
+            </span>
+            <span className="font-mono text-[10px] text-slate-400">
+              {externalAvatarLibrary.length > 0
+                ? `Mixes ${externalAvatarLibrary.length} saved 3D avatar${externalAvatarLibrary.length > 1 ? 's' : ''}`
+                : 'Built-in cast'}
+            </span>
+          </div>
+          <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Crowd mode selector">
+            {(
+              [
+                { id: 'off', label: 'Solo' },
+                { id: 'pair', label: 'Pair' },
+                { id: 'small_group', label: 'Group (4)' },
+                { id: 'school_crowd', label: 'School (6)' },
+              ] as Array<{ id: CrowdMode; label: string }>
+            ).map((opt) => {
+              const active = (activeReel.crowdMode || 'off') === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onUpdateReel({ ...activeReel, crowdMode: opt.id })}
+                  className={`rounded-md border px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? 'border-[#E5484D] bg-[#E5484D]/18 text-white'
+                      : 'border-white/10 bg-[#18202C] text-slate-300 hover:border-white/25 hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Background Stage Environment Preset Selector */}
         <div
           className={`mx-auto w-full rounded-xl border border-white/10 bg-[#11161F] px-3 py-2.5 ${
@@ -3185,11 +3683,31 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
           }`}
           data-testid="stage-environment-selector"
         >
-          <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-400">
-            <span className="font-medium text-slate-300">Stage Environment</span>
-            <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
-              {STAGE_PRESETS.find((s) => s.id === effectiveAvatar.stage)?.label || effectiveAvatar.stage}
-            </span>
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-400">
+            <span className="font-medium text-slate-300">Story Location &amp; Stage</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const text = activeMovieInfo
+                    ? `${activeReel.title} ${activeMovieInfo.scene.title} ${activeMovieInfo.scene.stageDirection} ${activeMovieInfo.scene.dialogue}`
+                    : `${activeReel.title} ${activeReel.hook} ${activeReel.script}`;
+                  const matched = pickStageForStory(text, undefined, effectiveAvatar.stage);
+                  updateAvatar({ stage: matched });
+                  if (activeMovieInfo) {
+                    handleUpdateScene(activeMovieInfo.scene.id, { stage: matched });
+                  }
+                  const label = STAGE_PRESETS.find((s) => s.id === matched)?.label || matched;
+                  onNotify(`Location matched to story: ${label}`, 'success');
+                }}
+                className="rounded border border-cyan-500/30 bg-cyan-500/12 px-2 py-0.5 text-[10px] font-medium text-cyan-200 transition-colors hover:border-cyan-400/50 hover:bg-cyan-500/20"
+              >
+                Auto Match
+              </button>
+              <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                {STAGE_PRESETS.find((s) => s.id === effectiveAvatar.stage)?.label || effectiveAvatar.stage}
+              </span>
+            </div>
           </div>
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="Stage environment preset selector">
             {QUICK_STAGE_PRESETS.map((env) => {
@@ -4194,34 +4712,30 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <h3 className="text-sm font-semibold text-white">
-                      3D Human Character Plugin (.GLB / .GLTF / .VRM)
+                      3D Avatar Files (.FBX / .GLB / .GLTF / .VRM)
                     </h3>
                     <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                      Import a free photorealistic or stylized rigged character directly onto the 4K stage.
-                      Auto-scales to 1.54m, grounds feet on the floor, and binds lip-sync, blinking, and bones.
+                      Import rigged <span className="text-slate-200">.fbx</span>,{' '}
+                      <span className="text-slate-200">.glb</span>,{' '}
+                      <span className="text-slate-200">.gltf</span>, or{' '}
+                      <span className="text-slate-200">.vrm</span> avatars onto the stage (multi-select
+                      supported). Export the active rig as <span className="text-slate-200">.glb</span> or
+                      download all avatar files together as a <span className="text-slate-200">.zip</span>.
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <input
                       ref={externalFileInputRef}
                       type="file"
-                      accept=".glb,.gltf,.vrm"
+                      multiple
+                      accept={EXTERNAL_AVATAR_ACCEPT}
                       className="hidden"
                       onChange={(e: ChangeEvent<HTMLInputElement>) => {
-                        const file = e.target.files?.[0];
+                        const files = e.target.files;
+                        if (files && files.length > 0) {
+                          handleImportExternalAvatarFiles(files);
+                        }
                         e.target.value = '';
-                        if (!file) return;
-                        if (!/\.(glb|gltf|vrm)$/i.test(file.name)) {
-                          onNotify('Please select a .glb, .gltf, or .vrm 3D character file.', 'error');
-                          return;
-                        }
-                        if (file.size > 120 * 1024 * 1024) {
-                          onNotify('3D character file must be under 120 MB for smooth browser playback.', 'error');
-                          return;
-                        }
-                        setExternalAvatarLoading(true);
-                        setExternalAvatarFlip(false);
-                        setExternalAvatarFile(file);
                       }}
                     />
                     <button
@@ -4235,7 +4749,39 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                       ) : (
                         <Upload className="h-3.5 w-3.5" />
                       )}
-                      {externalAvatarLoading ? 'Loading…' : 'Import .GLB / .VRM'}
+                      {externalAvatarLoading ? 'Loading…' : 'Import .FBX / .GLB'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingAvatarGlb}
+                      onClick={handleDownloadActiveAvatarGlb}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#1B2330] px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-white/25 hover:text-white disabled:opacity-60"
+                      title="Export the currently active 3D avatar as a binary .glb file"
+                    >
+                      {exportingAvatarGlb ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5" />
+                      )}
+                      {exportingAvatarGlb ? 'Exporting…' : 'Export .GLB'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingAvatarZip}
+                      onClick={handleDownloadAvatarPackZip}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#1B2330] px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-white/25 hover:text-white disabled:opacity-60"
+                      title="Download all imported .fbx/.glb avatar files plus active .glb export as a .zip archive"
+                    >
+                      {exportingAvatarZip ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <FolderArchive className="h-3.5 w-3.5" />
+                      )}
+                      {exportingAvatarZip
+                        ? 'Zipping…'
+                        : externalAvatarLibrary.length > 0
+                          ? `Download .ZIP (${externalAvatarLibrary.length})`
+                          : 'Download .ZIP'}
                     </button>
                   </div>
                 </div>
@@ -4243,20 +4789,65 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                 {externalAvatarInfo && (
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#1B2330] px-3 py-2.5">
                     <div className="min-w-0">
-                      <div className="truncate font-mono text-xs text-white">
-                        {externalAvatarInfo.fileName}
+                      <div className="flex items-center gap-2">
+                        <span className="shrink-0 rounded bg-[#E5484D]/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-[#ff8b8f]">
+                          {externalAvatarInfo.format}
+                        </span>
+                        <span className="truncate font-mono text-xs text-white">
+                          {externalAvatarInfo.fileName}
+                        </span>
                       </div>
-                      <div className="mt-0.5 text-[11px] text-slate-400">
-                        {externalAvatarInfo.meshCount} meshes
-                        {externalAvatarInfo.hasLipSync ? ' · Lip-Sync' : ''}
-                        {externalAvatarInfo.hasBlink ? ' · Blink' : ''}
-                        {externalAvatarInfo.hasBones ? ' · Skeleton' : ''}
-                        {externalAvatarInfo.animationCount > 0
-                          ? ` · ${externalAvatarInfo.animationCount} clip${externalAvatarInfo.animationCount > 1 ? 's' : ''}`
-                          : ''}
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                        <span>
+                          {externalAvatarInfo.meshCount} meshes
+                          {externalAvatarInfo.hasBones ? ' · Hand & Head Gestures' : ''}
+                          {externalAvatarInfo.hasLipSync
+                            ? externalAvatarInfo.hasNativeVisemes
+                              ? ' · 15-Viseme Lip-Sync'
+                              : externalAvatarInfo.hasJawBone && !externalAvatarInfo.hasFaceMorphs
+                                ? ' · Jaw Lip-Sync'
+                                : ' · Lip-Sync'
+                            : ''}
+                          {externalAvatarInfo.hasFaceMorphs ? ' · Face Morphs' : ''}
+                          {externalAvatarInfo.hasEyeBones ? ' · Eye Gaze' : ''}
+                          {externalAvatarInfo.hasBlink ? ' · Blink' : ''}
+                          {externalAvatarInfo.animationCount > 0
+                            ? ` · ${externalAvatarInfo.animationCount} clip${externalAvatarInfo.animationCount > 1 ? 's' : ''}`
+                            : ''}
+                        </span>
+                        {externalAvatarInfo.autoAnimated && (
+                          <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                            Auto-Animated &amp; Saved
+                          </span>
+                        )}
                       </div>
+                      {!externalAvatarInfo.hasFaceMorphs && !externalAvatarInfo.hasJawBone && (
+                        <p className="mt-1.5 rounded border border-amber-500/25 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">
+                          Hand gestures, head acting, and wrist/finger motion are live. This file has no facial blendshapes or jaw bone—for visible mouth lip-sync &amp; face impressions, import a face-rigged <span className="font-mono">.glb</span> (Ready Player Me, Avaturn, or ARKit/VRM).
+                        </p>
+                      )}
+                      {externalAvatarInfo.animationNames && externalAvatarInfo.animationNames.length > 0 && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <label htmlFor="ext-avatar-clip-select" className="text-[10px] uppercase tracking-wider text-slate-400">
+                            Animation
+                          </label>
+                          <select
+                            id="ext-avatar-clip-select"
+                            value={externalAvatarClip || AUTO_CLIP_MODE}
+                            onChange={(e) => setExternalAvatarClip(e.target.value)}
+                            className="rounded-md border border-white/12 bg-[#141A24] px-2 py-1 text-[11px] text-slate-100 focus:border-[#E5484D] focus:outline-none"
+                          >
+                            <option value={AUTO_CLIP_MODE}>Auto (Match Words &amp; Emotion)</option>
+                            {externalAvatarInfo.animationNames.map((name) => (
+                              <option key={name} value={name}>
+                                {name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => setExternalAvatarFlip((prev) => !prev)}
@@ -4269,6 +4860,16 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                         <FlipHorizontal2 className="h-3 w-3" />
                         Flip 180°
                       </button>
+                      {externalAvatarFile && (
+                        <button
+                          type="button"
+                          onClick={() => triggerBlobDownload(externalAvatarFile, externalAvatarFile.name)}
+                          className="inline-flex items-center gap-1 rounded-md border border-white/12 bg-[#141A24] px-2.5 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:border-white/25 hover:text-white"
+                        >
+                          <Download className="h-3 w-3" />
+                          .{externalAvatarInfo.format.toUpperCase()}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -4285,13 +4886,171 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
                   </div>
                 )}
 
+                {externalAvatarLibrary.length > 0 && (
+                  <div className="mt-3 space-y-1.5 rounded-lg border border-white/8 bg-[#0E131B] p-2.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-slate-300">
+                        Pack Library ({externalAvatarLibrary.length} file
+                        {externalAvatarLibrary.length > 1 ? 's' : ''})
+                      </span>
+                      <span className="text-slate-500">Click any file to load on stage</span>
+                    </div>
+                    <div className="grid gap-1.5 sm:grid-cols-2">
+                      {externalAvatarLibrary.map((file) => {
+                        const fmt = getExternalAvatarFormat(file.name) || 'glb';
+                        const isActive = externalAvatarFile?.name === file.name;
+                        return (
+                          <div
+                            key={`${file.name}-${file.size}`}
+                            className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px] transition-colors ${
+                              isActive
+                                ? 'border-[#E5484D]/70 bg-[#E5484D]/12 text-white'
+                                : 'border-white/8 bg-[#141A24] text-slate-300 hover:border-white/20'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!isActive) {
+                                  setExternalAvatarLoading(true);
+                                  setExternalAvatarFlip(false);
+                                  setExternalAvatarFile(file);
+                                }
+                              }}
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                            >
+                              <span className="shrink-0 rounded bg-white/8 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-slate-200">
+                                {fmt}
+                              </span>
+                              <span className="truncate font-mono">{file.name}</span>
+                              <span className="shrink-0 text-[10px] text-slate-500">
+                                {formatFileSize(file.size)}
+                              </span>
+                            </button>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => triggerBlobDownload(file, file.name)}
+                                className="rounded p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
+                                title={`Download ${file.name}`}
+                              >
+                                <Download className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveExternalAvatarFromLibrary(file.name)}
+                                className="rounded p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-[#ff8b8f]"
+                                title={`Remove ${file.name}`}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-3 space-y-2 border-t border-white/8 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-semibold text-white">
+                        Free 3D Characters (Ready to Load)
+                      </h4>
+                      <p className="text-[11px] text-slate-400">
+                        Verified rigged <span className="text-slate-200">.glb</span> models from Mixamo &amp; Three.js — click any character to load directly onto the stage and pack.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {FREE_READY_AVATARS.map((preset) => {
+                      const isActive =
+                        externalAvatarFile?.name.toLowerCase() === preset.fileName.toLowerCase();
+                      const isLoadingThis = loadingFreeAvatarId === preset.id;
+                      const inPack = externalAvatarLibrary.some(
+                        (item) => item.name.toLowerCase() === preset.fileName.toLowerCase()
+                      );
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          disabled={Boolean(loadingFreeAvatarId) || externalAvatarLoading}
+                          onClick={() => handleLoadFreeAvatar(preset)}
+                          className={`group flex items-start justify-between gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors disabled:opacity-60 ${
+                            isActive
+                              ? 'border-[#E5484D] bg-[#E5484D]/14 text-white'
+                              : 'border-white/10 bg-[#18202C] text-slate-200 hover:border-white/25 hover:bg-[#1E2735]'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/25"
+                                style={{ backgroundColor: preset.accentColor }}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate text-xs font-semibold text-white">
+                                {preset.name}
+                              </span>
+                              <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                                {preset.sizeLabel}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-400">
+                              {preset.subtitle}
+                            </div>
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                              <span className="rounded bg-white/6 px-1.5 py-0.5 font-mono text-slate-300">
+                                {preset.sourceLabel}
+                              </span>
+                              {inPack && !isActive && (
+                                <span className="text-emerald-300">In Pack</span>
+                              )}
+                            </div>
+                          </div>
+                          <span
+                            className={`mt-0.5 shrink-0 rounded-md border px-2 py-1 text-[10px] font-medium ${
+                              isActive
+                                ? 'border-[#E5484D]/70 bg-[#E5484D]/25 text-white'
+                                : 'border-white/12 bg-[#11161F] text-slate-300 group-hover:border-white/25 group-hover:text-white'
+                            }`}
+                          >
+                            {isLoadingThis ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : isActive ? (
+                              'Active'
+                            ) : (
+                              'Use'
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="rounded-lg border border-cyan-500/20 bg-cyan-500/8 px-3 py-2.5 text-[11px] leading-relaxed text-slate-300">
+                    <div className="font-semibold text-cyan-200">
+                      For 100% Photorealistic Human Faces, Hair &amp; Cloth
+                    </div>
+                    <p className="mt-1 text-slate-300">
+                      Import any sculpted humanoid <span className="font-mono text-white">.glb</span> or{' '}
+                      <span className="font-mono text-white">.fbx</span> from{' '}
+                      <span className="text-white">Mixamo</span>,{' '}
+                      <span className="text-white">Ready Player Me</span>,{' '}
+                      <span className="text-white">Avaturn</span>, or{' '}
+                      <span className="text-white">Sketchfab (CC0)</span>. Imported humans automatically receive realistic skin, double-sided hair cards, glossy eye catchlights, matte fabric shading, viseme lip-sync, and emotion-matched animations.
+                    </p>
+                  </div>
+                </div>
+
                 <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-white/8 pt-2.5 text-[11px] text-slate-400">
-                  <span className="text-slate-500">Free tools:</span>
+                  <span className="text-slate-500">More free websites:</span>
                   {[
+                    { label: 'Mixamo', href: 'https://www.mixamo.com/' },
                     { label: 'Ready Player Me', href: 'https://readyplayer.me/' },
-                    { label: 'Blender', href: 'https://www.blender.org/' },
                     { label: 'VRoid Studio', href: 'https://vroid.com/en/studio' },
                     { label: 'Sketchfab CC0', href: 'https://sketchfab.com/features/free-3d-models' },
+                    { label: 'Blender', href: 'https://www.blender.org/' },
                   ].map((tool) => (
                     <a
                       key={tool.label}
@@ -5470,7 +6229,12 @@ export const StudioView = forwardRef<StudioViewHandle, StudioViewProps>(function
         previewCamera={drawerPreviewCamera}
         onPreviewCameraChange={setDrawerPreviewCamera}
         externalAvatarFileName={externalAvatarInfo?.fileName || null}
+        externalAvatarCount={externalAvatarLibrary.length}
+        exportingAvatarGlb={exportingAvatarGlb}
+        exportingAvatarZip={exportingAvatarZip}
         onImportCustomAvatar={() => externalFileInputRef.current?.click()}
+        onExportActiveGlb={handleDownloadActiveAvatarGlb}
+        onDownloadAvatarZip={handleDownloadAvatarPackZip}
         onClearExternalAvatar={
           externalAvatarInfo
             ? () => {

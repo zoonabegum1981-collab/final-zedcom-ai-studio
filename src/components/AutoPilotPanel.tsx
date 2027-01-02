@@ -34,6 +34,8 @@ interface AutoPilotPanelProps {
   insights: StoryPerformanceInsights;
   onCreateSeries: (title: string, genre: AutoPilotGenre, worldLore: string) => void;
   onDeleteSeries: (id: string) => void;
+  onGenerateSeasonEpisodes: (count: 3 | 5 | 7) => Promise<void>;
+  onUploadNextEpisode: () => Promise<void>;
   onUpdateConfig: (patch: Partial<AutoPilotConfig>) => void;
   onLaunchNow: () => void;
   onCancel: () => void;
@@ -52,6 +54,10 @@ const STAGES: Array<{ id: AutoPilotStageId; label: string }> = [
 
 const GENRE_OPTIONS: Array<{ id: AutoPilotGenre; label: string }> = [
   { id: 'auto', label: 'Auto Mix' },
+  { id: 'suspense', label: 'Suspense Series' },
+  { id: 'horror', label: 'Horror & Ghost' },
+  { id: 'comedy', label: 'Comedy & Skit' },
+  { id: 'school', label: 'School Crowd' },
   { id: 'sci-fi', label: 'Sci-Fi' },
   { id: 'moral', label: 'Moral Story' },
   { id: 'tech', label: 'Tech Explainer' },
@@ -75,6 +81,8 @@ export function AutoPilotPanel({
   insights,
   onCreateSeries,
   onDeleteSeries,
+  onGenerateSeasonEpisodes,
+  onUploadNextEpisode,
   onUpdateConfig,
   onLaunchNow,
   onCancel,
@@ -85,9 +93,17 @@ export function AutoPilotPanel({
   const [creatingSeries, setCreatingSeries] = useState(false);
   const [newSeriesTitle, setNewSeriesTitle] = useState('');
   const [newSeriesLore, setNewSeriesLore] = useState('');
-  const [newSeriesGenre, setNewSeriesGenre] = useState<AutoPilotGenre>('sci-fi');
+  const [newSeriesGenre, setNewSeriesGenre] = useState<AutoPilotGenre>('suspense');
+  const [batchCount, setBatchCount] = useState<3 | 5 | 7>(3);
+  const [generatingBatch, setGeneratingBatch] = useState(false);
+  const [uploadingNext, setUploadingNext] = useState(false);
 
   const activeSeries = seriesList.find((s) => s.id === config.activeSeriesId) || null;
+  const queuedEpisodeCount = activeSeries
+    ? activeSeries.episodes.filter(
+        (ep) => !ep.uploadStatus || ep.uploadStatus === 'queued' || ep.uploadStatus === 'failed'
+      ).length
+    : 0;
 
   useEffect(() => {
     if (!config.enabled || !config.nextAutoRunAt) {
@@ -539,23 +555,94 @@ export function AutoPilotPanel({
           </div>
 
           {activeSeries && (
-            <div className="space-y-1.5 text-[11px]">
+            <div className="space-y-2.5 text-[11px]">
               <p className="text-slate-400">{activeSeries.worldLore}</p>
+
+              {/* Multi-Episode Suspense Arc Generator + Sequential 1-by-1 Upload Queue */}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <select
+                  aria-label="Number of episodes to generate"
+                  value={batchCount}
+                  onChange={(e) => setBatchCount(Number(e.target.value) as 3 | 5 | 7)}
+                  className="rounded-md border border-white/10 bg-[#18202C] px-2 py-1 text-[11px] text-slate-200 focus:border-[#E5484D] focus:outline-none"
+                >
+                  <option value={3}>3 Episodes</option>
+                  <option value={5}>5 Episodes</option>
+                  <option value={7}>7 Episodes</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={generatingBatch}
+                  onClick={async () => {
+                    setGeneratingBatch(true);
+                    try {
+                      await onGenerateSeasonEpisodes(batchCount);
+                    } finally {
+                      setGeneratingBatch(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-white/12 bg-[#18202C] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#222C3B] disabled:opacity-60"
+                >
+                  {generatingBatch ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
+                  Generate Episodes
+                </button>
+                <button
+                  type="button"
+                  disabled={uploadingNext || queuedEpisodeCount === 0}
+                  onClick={async () => {
+                    setUploadingNext(true);
+                    try {
+                      await onUploadNextEpisode();
+                    } finally {
+                      setUploadingNext(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md bg-[#E5484D] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#d53f44] disabled:opacity-50"
+                >
+                  {uploadingNext ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />}
+                  Upload Next ({queuedEpisodeCount})
+                </button>
+              </div>
+
               {activeSeries.episodes.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {activeSeries.episodes.slice(-4).map((ep) => (
-                    <span
-                      key={ep.reelId}
-                      className="rounded bg-[#18202C] px-2 py-0.5 font-mono text-[10px] text-slate-300"
-                      title={ep.cliffhanger || ep.summary}
-                    >
-                      Ep {ep.episodeNumber}: {ep.title.slice(0, 22)}
-                    </span>
-                  ))}
+                <div className="max-h-36 space-y-1 overflow-y-auto pr-1 pt-1">
+                  {activeSeries.episodes.map((ep) => {
+                    const st = ep.uploadStatus || 'queued';
+                    const badgeClass =
+                      st === 'uploaded'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : st === 'uploading'
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : st === 'failed'
+                            ? 'bg-red-500/20 text-red-300'
+                            : 'bg-amber-500/15 text-amber-300';
+                    return (
+                      <div
+                        key={ep.reelId}
+                        className="flex items-start justify-between gap-2 rounded-md border border-white/8 bg-[#11161F] px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-mono text-[10px] font-medium text-slate-200">
+                            Ep {ep.episodeNumber}: {ep.title}
+                          </div>
+                          {ep.cliffhanger && (
+                            <p className="truncate text-[10px] text-slate-400">
+                              Cliffhanger: {ep.cliffhanger}
+                            </p>
+                          )}
+                        </div>
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] uppercase ${badgeClass}`}
+                        >
+                          {st}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               ) : (
                 <p className="text-[11px] text-slate-500">
-                  No episodes yet — next run will launch Episode 1.
+                  No episodes yet — click Generate Episodes or Run Auto-Pilot to launch Part 1.
                 </p>
               )}
             </div>

@@ -56,6 +56,12 @@ import {
   ensureMandatoryOutro,
   ensureMandatoryOutroScenes,
 } from './utils/outro';
+import {
+  buildAutoSfxPlanForScenes,
+  pickSoundtrackMoodForMovie,
+} from './utils/musicSynth';
+import { inferExpressionPresetFromText } from './three/facialExpressions';
+import { pickStageForStory } from './data/storyLocations';
 import type {
   AgentConfig,
   AgentId,
@@ -1016,6 +1022,290 @@ export default function App() {
     [notify]
   );
 
+  const handleGenerateSeasonEpisodes = useCallback(
+    async (count: 3 | 5 | 7) => {
+      const activeSeries = autoPilotConfig.activeSeriesId
+        ? seriesList.find((s) => s.id === autoPilotConfig.activeSeriesId) || null
+        : null;
+      if (!activeSeries) {
+        notify('Select or create a series first to generate connected episodes.', 'info');
+        return;
+      }
+      const startNum = activeSeries.episodes.length + 1;
+      const preset = AVATAR_PRESETS[0];
+      const baseAvatar = {
+        ...preset.defaults,
+        stage: 'obsidian' as const,
+        camera: 'waist' as const,
+        language: autoPilotConfig.language,
+        realismMode: 'human' as const,
+      };
+      const genreLabel = activeSeries.genre;
+      const createdReels: ReelProject[] = [];
+      const createdEpisodes: SeriesEpisodeRecord[] = [];
+      const prevCliffhangers: string[] = activeSeries.episodes
+        .slice(-2)
+        .map((e) => e.cliffhanger)
+        .filter(Boolean);
+
+      for (let idx = 0; idx < count; idx += 1) {
+        const epNum = startNum + idx;
+        const isFinale = idx === count - 1;
+        const hookLead =
+          prevCliffhangers.length > 0
+            ? `After the shock of "${prevCliffhangers[prevCliffhangers.length - 1].slice(0, 56)}"...`
+            : `Something impossible just began in ${activeSeries.title}.`;
+        const cliffText = isFinale
+          ? `Wait—the final clue points straight at who started it all. Season Finale twist! What happens next in Season 2?`
+          : `Right as they open the door, the shadow whispers Episode ${epNum + 1}'s secret... Follow for Part ${epNum + 1}! What happens next?`;
+        const epTitle = `${activeSeries.title} — Ep ${epNum}${isFinale ? ' (Twist Finale)' : ''}`;
+        const rawScript = [
+          `${hookLead} This is Part ${epNum} of ${activeSeries.title}.`,
+          `In ${activeSeries.worldLore.slice(0, 110)}, tension rises fast as every character hears a strange signal.`,
+          cliffText,
+        ].join(' ');
+        const finalScript = ensureMandatoryOutro(rawScript);
+        let scenes = buildLocalMovieStoryboard(finalScript, baseAvatar, autoPilotConfig.language, true);
+        scenes = ensureMandatoryOutroScenes(scenes, {
+          characterId: baseAvatar.id,
+          voice: baseAvatar.voice,
+          stage: baseAvatar.stage,
+        });
+        const totalDur = Math.min(180, Math.max(8, getTotalMovieDuration(scenes)));
+        const moodId = pickSoundtrackMoodForMovie(scenes, `${genreLabel} suspense cliffhanger ${activeSeries.title}`);
+        const autoSfx = buildAutoSfxPlanForScenes(scenes, `${genreLabel} suspense ${activeSeries.title}`);
+        const reelId = `ep-${Date.now()}-${idx}`;
+        const scheduledAt = new Date(Date.now() + (idx + 1) * 24 * 3600 * 1000).toISOString();
+        const reel: ReelProject = {
+          id: reelId,
+          title: epTitle,
+          hook: hookLead,
+          script: finalScript,
+          description: `${activeSeries.worldLore}\n\n${cliffText}`,
+          tags: [genreLabel, 'episodicstory', 'suspense', 'cliffhanger', `part${epNum}`, 'shorts'],
+          niche: `${genreLabel} Series`,
+          language: autoPilotConfig.language,
+          deliveryMode: 'talk',
+          platforms: ['youtube'],
+          status: 'scheduled',
+          scheduledAt,
+          durationSec: totalDur,
+          avatar: baseAvatar,
+          brand: { ...DEFAULT_BRAND, channelName: activeReel.brand.channelName || DEFAULT_BRAND.channelName },
+          views: 0,
+          likes: 0,
+          comments: 0,
+          shares: 0,
+          subscribersGained: 0,
+          avgRetentionPct: 0,
+          viralScore: 86 + (isFinale ? 6 : idx),
+          audioMix: {
+            mode: 'auto',
+            trackId: moodId,
+            musicVolume: 0.24,
+            voiceVolume: 1,
+            autoDuck: true,
+            muted: false,
+            fadeInSec: 0.5,
+            fadeOutSec: 1.0,
+          },
+          sfxCues: autoSfx,
+          crowdMode: genreLabel === 'school' ? 'school_crowd' : undefined,
+          createdAt: new Date().toISOString(),
+          movieScenes: scenes,
+          storyPlot: {
+            logline: `${activeSeries.title} Part ${epNum}: ${hookLead}`,
+            genre: genreLabel,
+            cliffhanger: cliffText,
+            plotActs: {
+              setup: hookLead,
+              conflict: `Characters confront rising stakes inside ${activeSeries.title}.`,
+              twist: `A hidden clue shifts everyone's suspicion.`,
+              resolution: cliffText,
+            },
+          },
+          autoGenerated: true,
+          seriesId: activeSeries.id,
+          episodeNumber: epNum,
+        };
+        createdReels.push(reel);
+        createdEpisodes.push({
+          episodeNumber: epNum,
+          reelId,
+          title: epTitle,
+          summary: hookLead,
+          cliffhanger: cliffText,
+          createdAt: new Date().toISOString(),
+          uploadStatus: 'queued',
+        });
+        prevCliffhangers.push(cliffText);
+      }
+
+      setReels((prev) => [...createdReels.reverse(), ...prev]);
+      setSeriesList((prev) =>
+        prev.map((s) =>
+          s.id === activeSeries.id
+            ? { ...s, episodes: [...s.episodes, ...createdEpisodes] }
+            : s
+        )
+      );
+      notify(
+        `Queued ${count} connected suspense episodes for "${activeSeries.title}" with auto-matched music & SFX.`,
+        'success'
+      );
+    },
+    [autoPilotConfig.activeSeriesId, autoPilotConfig.language, seriesList, activeReel.brand.channelName, notify]
+  );
+
+  const handleUploadNextEpisode = useCallback(async () => {
+    const activeSeries = autoPilotConfig.activeSeriesId
+      ? seriesList.find((s) => s.id === autoPilotConfig.activeSeriesId) || null
+      : null;
+    if (!activeSeries) {
+      notify('Select a series first.', 'info');
+      return;
+    }
+    const nextEp = activeSeries.episodes.find(
+      (ep) => !ep.uploadStatus || ep.uploadStatus === 'queued' || ep.uploadStatus === 'failed'
+    );
+    if (!nextEp) {
+      notify(`All episodes in "${activeSeries.title}" are already uploaded!`, 'success');
+      return;
+    }
+    const targetReel = reels.find((r) => r.id === nextEp.reelId);
+    if (!targetReel) {
+      notify(`Could not find Reel project for Episode ${nextEp.episodeNumber}.`, 'error');
+      return;
+    }
+
+    // Load episode into Studio stage and mark uploading
+    setSeriesList((prev) =>
+      prev.map((s) =>
+        s.id === activeSeries.id
+          ? {
+              ...s,
+              episodes: s.episodes.map((e) =>
+                e.reelId === nextEp.reelId ? { ...e, uploadStatus: 'uploading' } : e
+              ),
+            }
+          : s
+      )
+    );
+    setActiveReelId(targetReel.id);
+    setView('studio');
+
+    try {
+      let tries = 0;
+      while (!studioViewRef.current && tries < 20) {
+        await new Promise((r) => setTimeout(r, 150));
+        tries += 1;
+      }
+      if (!studioViewRef.current) {
+        throw new Error('Studio stage not ready yet.');
+      }
+      await new Promise((r) => setTimeout(r, 280));
+      const blob = await studioViewRef.current.exportMovieBlob({
+        scenes: targetReel.movieScenes,
+        durationSec: targetReel.durationSec,
+        aspectMode: autoPilotConfig.aspectMode,
+        renderQuality: autoPilotConfig.renderQuality,
+        includeAmbientScore: true,
+        uploadSafeBitrate: true,
+      });
+
+      const fileName = buildAutoPilotFilename(targetReel.title, autoPilotConfig.renderQuality);
+      if (youtubeCanUpload && blob.size <= 32 * 1024 * 1024) {
+        const videoBase64 = await blobToBase64(blob);
+        const upRes = await fetch('/api/youtube/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: targetReel.title.slice(0, 100),
+            description: targetReel.description,
+            tags: targetReel.tags,
+            privacyStatus: autoPilotConfig.privacyStatus,
+            videoBase64,
+            mimeType: 'video/webm',
+          }),
+        });
+        const upData = await upRes.json().catch(() => ({}));
+        if (upRes.ok && upData?.uploaded) {
+          const watchUrl = String(upData.watchUrl || '');
+          const uploadedAt = new Date().toISOString();
+          setSeriesList((prev) =>
+            prev.map((s) =>
+              s.id === activeSeries.id
+                ? {
+                    ...s,
+                    episodes: s.episodes.map((e) =>
+                      e.reelId === nextEp.reelId
+                        ? { ...e, uploadStatus: 'uploaded', watchUrl, uploadedAt }
+                        : e
+                    ),
+                  }
+                : s
+            )
+          );
+          setReels((prev) =>
+            prev.map((r) =>
+              r.id === targetReel.id
+                ? { ...r, status: 'published', publishedAt: uploadedAt, youtubeWatchUrl: watchUrl }
+                : r
+            )
+          );
+          notify(`Uploaded Episode ${nextEp.episodeNumber} to YouTube!`, 'success');
+          setView('agents');
+          return;
+        }
+      }
+
+      // Download locally cleanly when YouTube OAuth isn't connected
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      setSeriesList((prev) =>
+        prev.map((s) =>
+          s.id === activeSeries.id
+            ? {
+                ...s,
+                episodes: s.episodes.map((e) =>
+                  e.reelId === nextEp.reelId
+                    ? { ...e, uploadStatus: 'queued', downloadName: fileName }
+                    : e
+                ),
+              }
+            : s
+        )
+      );
+      notify(
+        `Episode ${nextEp.episodeNumber} rendered & saved (${fileName}). Connect YouTube OAuth to auto-upload directly.`,
+        'info'
+      );
+      setView('agents');
+    } catch (err) {
+      setSeriesList((prev) =>
+        prev.map((s) =>
+          s.id === activeSeries.id
+            ? {
+                ...s,
+                episodes: s.episodes.map((e) =>
+                  e.reelId === nextEp.reelId ? { ...e, uploadStatus: 'failed' } : e
+                ),
+              }
+            : s
+        )
+      );
+      notify(
+        err instanceof Error ? err.message : `Could not export Episode ${nextEp.episodeNumber}.`,
+        'error'
+      );
+      setView('agents');
+    }
+  }, [autoPilotConfig, seriesList, reels, youtubeCanUpload, notify]);
+
   const handleCancelAutoPilot = useCallback(() => {
     cancelAutoPilotRef.current = true;
     setAutoPilotState((prev) => ({
@@ -1184,9 +1474,15 @@ export default function App() {
 
       const preset = AVATAR_PRESETS[Math.floor(Math.random() * AVATAR_PRESETS.length)];
       const newId = `auto-${Date.now()}`;
+      const storyGenreLabel = activeSeries ? activeSeries.genre : cfg.genre;
+      const autoStoryStage = pickStageForStory(
+        `${chosenTitle} ${chosenHook} ${chosenScript}`,
+        `${storyGenreLabel} ${storyPlot.genre}`,
+        'obsidian_loft'
+      );
       const baseAvatar = {
         ...preset.defaults,
-        stage: 'obsidian' as const,
+        stage: autoStoryStage,
         camera: 'waist' as const,
         language: cfg.language,
         realismMode: 'human' as const,
@@ -1221,6 +1517,16 @@ export default function App() {
       }
       if (scenes.length === 0) {
         scenes = buildLocalMovieStoryboard(chosenScript, baseAvatar, cfg.language, cfg.multiCast);
+      } else {
+        // Ensure AI-generated scenes also switch automatically to matching real story backdrops
+        scenes = scenes.map((sc) => ({
+          ...sc,
+          stage: pickStageForStory(
+            `${sc.title || ''} ${sc.stageDirection || ''} ${sc.dialogue || ''}`,
+            `${storyGenreLabel} ${storyPlot.genre}`,
+            autoStoryStage
+          ),
+        }));
       }
       scenes = ensureMandatoryOutroScenes(scenes, {
         characterId: baseAvatar.id,
@@ -1251,13 +1557,14 @@ export default function App() {
             body: JSON.stringify({
               text: sc.dialogue,
               voice: sc.voice,
-              style: `${
+              mood: sc.mood,
+              emotion: inferExpressionPresetFromText(sc.dialogue) || undefined,
+              style:
                 sc.mood === 'dramatic'
-                  ? 'Dramatic expressive storyteller'
+                  ? 'Grounded dramatic film actor with expressive pauses and emotional depth'
                   : sc.mood === 'excited'
-                    ? 'Energetic engaging narrator'
-                    : baseAvatar.voiceStyle
-              }, normal natural speaking speed, crisp continuous delivery without long pauses`,
+                    ? 'Energetic, genuine human storyteller with warm lively phrasing'
+                    : `${baseAvatar.voiceStyle}, natural expressive human actor with warm conversational flow`,
               language: cfg.language,
               deliveryMode: 'talk',
             }),
@@ -1284,6 +1591,15 @@ export default function App() {
       }
 
       const totalMovieDur = Math.min(180, Math.max(3, getTotalMovieDuration(voicedScenes)));
+      const effectiveGenreLabel = activeSeries ? activeSeries.genre : cfg.genre;
+      const autoMoodTrack = pickSoundtrackMoodForMovie(
+        voicedScenes,
+        `${effectiveGenreLabel} ${storyPlot.genre} ${chosenTitle} ${chosenHook}`
+      );
+      const autoSfxCues = buildAutoSfxPlanForScenes(
+        voicedScenes,
+        `${effectiveGenreLabel} ${storyPlot.genre} ${chosenTitle}`
+      );
       const newReel: ReelProject = {
         id: newId,
         title: chosenTitle,
@@ -1307,6 +1623,18 @@ export default function App() {
         subscribersGained: 0,
         avgRetentionPct: 0,
         viralScore: 88,
+        audioMix: {
+          mode: 'auto',
+          trackId: autoMoodTrack,
+          musicVolume: 0.24,
+          voiceVolume: 1,
+          autoDuck: true,
+          muted: false,
+          fadeInSec: 0.5,
+          fadeOutSec: 1.0,
+        },
+        sfxCues: autoSfxCues,
+        crowdMode: effectiveGenreLabel === 'school' ? 'school_crowd' : undefined,
         createdAt: new Date().toISOString(),
         movieScenes: voicedScenes,
         cinematicFx: {
@@ -1492,6 +1820,10 @@ export default function App() {
           summary: storyPlot.logline || chosenDesc.slice(0, 180),
           cliffhanger: storyPlot.cliffhanger || storyPlot.plotActs.resolution,
           createdAt: nowIso,
+          uploadStatus: uploaded ? 'uploaded' : 'queued',
+          watchUrl: watchUrl || undefined,
+          uploadedAt: uploaded ? nowIso : undefined,
+          downloadName: !uploaded ? fileName : undefined,
         };
         setSeriesList((prev) =>
           prev.map((s) =>
@@ -1862,6 +2194,8 @@ export default function App() {
               insights={storyInsights}
               onCreateSeries={handleCreateSeries}
               onDeleteSeries={handleDeleteSeries}
+              onGenerateSeasonEpisodes={handleGenerateSeasonEpisodes}
+              onUploadNextEpisode={handleUploadNextEpisode}
               onUpdateAutoPilotConfig={handleUpdateAutoPilotConfig}
               onLaunchAutoPilot={handleLaunchAutoPilot}
               onCancelAutoPilot={handleCancelAutoPilot}

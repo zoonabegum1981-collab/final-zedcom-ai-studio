@@ -117,37 +117,40 @@ export function inferExpressionPresetFromText(text: string): Exclude<FaceExpress
   if (!s) return null;
   const lower = s.toLowerCase();
 
-  if (/(haha|hahaha|lol|rofl|lmao|laugh|hilarious|crack up|हाहा|हंस|हंसी|ठहाक|लोटपोट)/.test(lower)) {
+  if (/(haha|hahaha|lol|rofl|lmao|laugh|hilarious|crack up|हाहा|हंस|हंसी|ठहाक|लोटपोट|ہنس|قہقہ)/.test(lower)) {
     return 'laugh';
   }
-  if (/(hehe|giggle|chuckle|snicker|teehee|हीही|खिलखिला|मुस्कुराहट|चुटकुल)/.test(lower)) {
+  if (/(hehe|giggle|chuckle|snicker|teehee|हीही|खिलखिला|मुस्कुराहट|चुटकुल|مسکر)/.test(lower)) {
     return 'giggle';
   }
-  if (/(cry|sobbing|sob|tears|weep|heartbreak|रो |रोना|रोने|आंसू|आँसू|सिसक|टूट गया)/.test(lower)) {
+  if (/(cry|sobbing|sob|tears|teary|weep|heartbreak|emotional|touched|choked up|रो |रोना|रोने|आंसू|आँसू|सिसक|टूट गया|भावुक|رونا|آنسو|جذباتی)/.test(lower)) {
     return 'cry';
   }
-  if (/(shout|yell|scream|loud|roar|hey!|stop!|run!|चिल्ला|चीख|जोर से|भागो!|रुको!)/.test(lower)) {
+  if (/(shout|yell|scream|roar|चिल्ला|चीख|जोर से|چیخ)/.test(lower)) {
     return 'shout';
   }
-  if (/(fear|afraid|scared|terrified|ghost|horror|panic|danger|nightmare|trembl|डर|घबरा|खौफ|भूत|खतरा|डरावना|कांप)/.test(lower)) {
+  if (/(fear|afraid|scared|terrified|terrifying|ghost|horror|panic|danger|nightmare|trembl|shiver|nervous|goosebump|creepy|haunted|डर|घबरा|खौफ|भूत|खतरा|डरावना|कांप|خوف|ڈرو|بھوت)/.test(lower)) {
     return 'fear';
   }
-  if (/(angry|furious|mad|rage|hate|annoyed|unfair|disgust|गुस्सा|क्रोध|नाराज|नफरत|बदमाश)/.test(lower)) {
+  if (/(hey!|stop!|run!|भागो!|रुको!)/.test(lower)) {
+    return 'shout';
+  }
+  if (/(angry|furious|mad|rage|hate|annoyed|unfair|disgust|betray|गुस्सा|क्रोध|नाराज|नफरत|बदमाश|غصہ|ناراض)/.test(lower)) {
     return 'angry';
   }
-  if (/(frown|disappoint|ugh|sigh|boring|awful|bad news|निराश|बेकार|उफ|अफसोस|खराब)/.test(lower)) {
+  if (/(frown|disappoint|ugh|sigh|boring|awful|bad news|worried|concern|निराश|बेकार|उफ|अफसोस|खराब|चिंता)/.test(lower)) {
     return 'frown';
   }
-  if (/(sad|sorry|lost|miss|lonely|hurt|pain|fail|unfortunate|दुख|उदास|माफ|दर्द|अकेला|खो दिया|बुरा लगा)/.test(lower)) {
+  if (/(sad|sorry|lost|miss|lonely|hurt|pain|fail|unfortunate|grief|broken|alone|दुख|उदास|माफ|दर्द|अकेला|खो दिया|बुरा लगा|اداس|غم|درد)/.test(lower)) {
     return 'sad';
   }
-  if (/(wow|shock|omg|whoa|unbeliev|sudden|twist|reveal|what\?!|अरे|वाह|हैरान|चौंक|अचानक|सच में\?)/.test(lower)) {
+  if (/(wow|shock|omg|whoa|unbeliev|sudden|twist|reveal|what\?!|speechless|no way|अरे|वाह|हैरान|चौंक|अचानक|सच में\?|حیران)/.test(lower)) {
     return 'surprise';
   }
-  if (/(happy|great|awesome|love|win|won|victory|celebrat|amazing|joy|fun|party|yay|खुश|शानदार|जीत|जश्न|कमाल|मज़ेदार|बधाई)/.test(lower)) {
+  if (/(happy|great|awesome|love|win|won|victory|celebrat|amazing|joy|fun|party|yay|proud|smile|excited|wonderful|blessed|खुश|शानदार|जीत|जश्न|कमाल|मज़ेदार|बधाई|ख़ुशी|خوش|شاندار)/.test(lower)) {
     return 'happy';
   }
-  if (/(smirk|clever|secret|wink|plot|heh|actually|चालाक|राज|समझे|देखना)/.test(lower)) {
+  if (/(smirk|clever|secret|wink|plot|heh|actually|confident|watch this|चालाक|राज|समझे|देखना)/.test(lower)) {
     return 'smirk';
   }
   return null;

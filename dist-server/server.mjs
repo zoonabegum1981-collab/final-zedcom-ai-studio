@@ -75618,11 +75618,163 @@ app.post("/api/ai/image-to-character", import_express.default.json({ limit: "10m
   const validVoices = ["Kore", "Puck", "Charon", "Fenrir", "Zephyr"];
   const validRealism = ["human", "balanced", "stylized"];
   const validFinishes = ["natural", "dewy", "matte", "golden"];
+  const validArchetypes = [
+    "humanoid",
+    "stylized_hero",
+    "cyber_mech",
+    "chibi_mascot",
+    "fantasy_mage",
+    "royal_warrior",
+    "forest_spirit",
+    "street_artist"
+  ];
+  const validSurfaces = [
+    "organic_skin",
+    "matte_vinyl",
+    "porcelain",
+    "brushed_metal",
+    "carbon_mech",
+    "velvet_fur",
+    "crystal"
+  ];
+  const validHeadShapes = [
+    "oval",
+    "round",
+    "sculpted_jaw",
+    "mech_helmet",
+    "visor_bot",
+    "chibi_squish"
+  ];
+  const validHairStyles = [
+    "none",
+    "spiky",
+    "long_flow",
+    "ponytail",
+    "bob",
+    "mohawk",
+    "curly_afro",
+    "twin_buns",
+    "swept_hero"
+  ];
+  const validEyeStyles = [
+    "realistic",
+    "anime_glow",
+    "visor_bar",
+    "cyclops_lens",
+    "sparkle_round"
+  ];
+  const validHeadgear = [
+    "none",
+    "crown",
+    "halo",
+    "horns",
+    "cat_ears",
+    "rabbit_ears",
+    "fox_ears",
+    "antennae",
+    "wizard_hat",
+    "cyber_headphones",
+    "sunglasses",
+    "visor_glasses",
+    "beanie",
+    "samurai_crest"
+  ];
+  const validTorso = [
+    "hoodie",
+    "armor_plate",
+    "long_coat",
+    "robe_tunic",
+    "sci_fi_suit",
+    "sweater_vest",
+    "kimono",
+    "bomber_jacket"
+  ];
+  const validBottom = [
+    "shorts",
+    "pants",
+    "pleated_skirt",
+    "trench_tails",
+    "armored_greaves",
+    "robe_hem"
+  ];
+  const validCollar = [
+    "none",
+    "scarf",
+    "high_collar",
+    "cape_clasp",
+    "bow_tie",
+    "glow_ring"
+  ];
+  const validBack = [
+    "none",
+    "cape",
+    "angel_wings",
+    "bat_wings",
+    "cyber_wings",
+    "jetpack",
+    "backpack",
+    "tail_fluffy",
+    "tail_cyber",
+    "floating_halo_rings",
+    "katana_sheath"
+  ];
+  const validProps = [
+    "none",
+    "magic_staff",
+    "energy_blade",
+    "studio_mic",
+    "holo_tablet",
+    "floating_orb",
+    "umbrella",
+    "guitar"
+  ];
+  const validCompanions = ["none", "floating_drone", "glow_spirit", "orbit_crystals"];
+  const validClips = [
+    "idle_hero",
+    "wave_greet",
+    "walk_stride",
+    "bounce_groove",
+    "power_pose",
+    "magic_cast",
+    "fly_hover",
+    "dance_pop",
+    "martial_ready",
+    "laugh_cheer",
+    "think_nod",
+    "look_scan"
+  ];
+  const validBobs = ["calm", "bouncy", "heroic", "floaty", "robotic"];
+  const validPersonalities = [
+    "heroic",
+    "playful",
+    "mystic",
+    "robotic",
+    "cool",
+    "cheerful",
+    "fierce"
+  ];
   const cleanHex = (val, fallback) => typeof val === "string" && /^#[0-9a-fA-F]{6}$/.test(val.trim()) ? val.trim() : fallback;
   const clampNum = (val, min, max, fallback) => {
     const n = Number(val);
     return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
   };
+  const pickEnum = (val, list, fallback) => typeof val === "string" && list.includes(val) ? val : fallback;
+  const existingRaw = Array.isArray(req.body?.existingAvatars) ? req.body.existingAvatars : [];
+  const existingSummaries = existingRaw.slice(0, 20).map((item) => {
+    if (!item || typeof item !== "object") return "";
+    const rec = item;
+    const nm = sanitizeStr(rec.name, 28) || "Avatar";
+    const hair = sanitizeStr(rec.hairStyle, 20);
+    const torso = sanitizeStr(rec.torso, 20);
+    const bottom = sanitizeStr(rec.bottom, 20);
+    const head = sanitizeStr(rec.headShape, 20);
+    const prim = cleanHex(rec.primaryColor, "");
+    return `${nm} (${[head, hair, torso, bottom, prim].filter(Boolean).join(", ")})`;
+  }).filter(Boolean);
+  const uniquenessBlock = existingSummaries.length > 0 ? `
+- MUST BE ENTIRELY NEW & DISTINCT: Do NOT duplicate the headShape + hairStyle + torsoStyle + color combo of any already-existing avatar listed here:
+  ${existingSummaries.join("\n  ")}
+  Pick a visibly fresh silhouette, hairstyle, face shape, outfit, collar, and proportions matching the imported image.` : "";
   try {
     const interaction = await ai.interactions.create({
       model: "gemini-helium",
@@ -75634,14 +75786,18 @@ app.post("/api/ai/image-to-character", import_express.default.json({ limit: "10m
         },
         {
           type: "text",
-          text: "Analyze the main person or character in this still image and return precise 3D animated avatar parameters matching their exact face, skin tone, hair color, eye color, clothing colors, build/persona, and framing offset so the face centers cleanly in a square portrait crop. Return JSON only."
+          text: "Inspect this image closely and create an ENTIRELY NEW, LIFELIKE, REALISTIC HUMAN 3D avatar blueprint matching the subject's real-world face shape, skin tone, hair color/style, eye color, clothing style/colors, proportions, and vibe. It must look completely different from already existing avatars. Only pick non-human archetypes (cyber_mech, chibi_mascot, fantasy_mage) if the image clearly depicts a robot, cartoon mascot, or fantasy creature. Return JSON only."
         }
       ],
-      system_instruction: `You are a 3D character art director extracting accurate visual DNA from a still portrait or illustration to build an animated 3D rig.
-- baseAvatarId: pick "nova" (soft feminine lead), "mina" (youthful artistic/stylish feminine), "kai" (athletic charismatic male lead), or "rex" (strong mature broad-shouldered male/mentor).
-- skinTone, hairColor, eyeColor, primaryColor (dominant jacket/shirt/top), accentColor (secondary trim/scarf/tie/highlight): exact 6-digit hex strings (#RRGGBB). Avoid #000000 for hair; keep dark hair at least #1C1816 so 3D specular highlights show cleanly.
-- realismMode: "human" for real photographs, "balanced" for semi-real/3D CGI, "stylized" for cartoon/anime art.
-- framing: zoom (0.85 to 1.8 where >1 zooms in on face if upper body is visible), offsetX (-0.35 to 0.35 to center face horizontally), offsetY (-0.35 to 0.35; positive shifts image down to bring a high head to center).`,
+      system_instruction: `You are a lead photorealistic 3D character director creating a brand-new, lifelike human 3D avatar + natural animation profile from an imported image.
+- DEFAULT TO REALISTIC HUMAN: Unless the image clearly shows a robot, animal mascot, or fantasy spellcaster, ALWAYS set archetype to "humanoid", surfaceFinish to "organic_skin", realismMode to "human", eyeStyle to "realistic", emissiveStrength to 0, and metalness to 0.02.
+- Match the person's real-world appearance faithfully: choose headShape ("oval" or "sculpted_jaw"), accurate hairStyle ("swept_hero", "long_flow", "ponytail", "bob", "curly_afro", "spiky", "twin_buns", or "none" if bald), and everyday realistic clothing ("hoodie", "bomber_jacket", "long_coat", "sweater_vest", or "kimono") with matching pants/shorts/pleated_skirt.
+- Avoid fantasy clutter unless visibly present in the image: default headgear to "none" (use sunglasses/beanie/cyber_headphones only if worn in the photo), backAttachment to "none" (use backpack/cape only if worn), handProp to "none" (use studio_mic/guitar/umbrella only if held), and companion to "none".
+- Realistic adult human proportions: heightScale (0.94-1.08), headScale (0.88-0.98), shoulderWidth (0.92-1.12), torsoWidth (0.9-1.08), limbThickness (0.88-1.08), armLength (0.96-1.06), legLength (0.96-1.08).
+- Natural animation profile: defaultClip ("idle_hero", "wave_greet", "think_nod", or "look_scan"), bobStyle ("calm" or "heroic"), hoverHeight (0), wingBeat (false), capeBillow (false), tailWag (false).
+- Choose realistic, accurate 6-digit hex colors (#RRGGBB). Avoid #000000 for hair/clothing; keep darks at least #1C1A20 so PBR highlights and woven fabric depth show clearly.
+- Write a crisp 1-sentence description naming the realistic human look and natural motion.
+- framing: zoom (0.85 to 1.8), offsetX (-0.35 to 0.35), offsetY (-0.35 to 0.35).${uniquenessBlock}`,
       store: false,
       response_format: {
         type: "text",
@@ -75650,12 +75806,47 @@ app.post("/api/ai/image-to-character", import_express.default.json({ limit: "10m
           type: "object",
           properties: {
             characterLabel: { type: "string" },
+            description: { type: "string" },
             baseAvatarId: { type: "string", enum: [...validAvatars] },
+            archetype: { type: "string", enum: [...validArchetypes] },
             skinTone: { type: "string" },
             hairColor: { type: "string" },
             eyeColor: { type: "string" },
             primaryColor: { type: "string" },
+            secondaryColor: { type: "string" },
             accentColor: { type: "string" },
+            footwearColor: { type: "string" },
+            emissiveColor: { type: "string" },
+            emissiveStrength: { type: "number" },
+            surfaceFinish: { type: "string", enum: [...validSurfaces] },
+            roughnessBias: { type: "number" },
+            metalness: { type: "number" },
+            heightScale: { type: "number" },
+            headScale: { type: "number" },
+            shoulderWidth: { type: "number" },
+            torsoWidth: { type: "number" },
+            limbThickness: { type: "number" },
+            armLength: { type: "number" },
+            legLength: { type: "number" },
+            headShape: { type: "string", enum: [...validHeadShapes] },
+            hairStyle: { type: "string", enum: [...validHairStyles] },
+            eyeStyle: { type: "string", enum: [...validEyeStyles] },
+            headgear: { type: "string", enum: [...validHeadgear] },
+            torsoStyle: { type: "string", enum: [...validTorso] },
+            bottomStyle: { type: "string", enum: [...validBottom] },
+            collarStyle: { type: "string", enum: [...validCollar] },
+            backAttachment: { type: "string", enum: [...validBack] },
+            handProp: { type: "string", enum: [...validProps] },
+            companion: { type: "string", enum: [...validCompanions] },
+            defaultClip: { type: "string", enum: [...validClips] },
+            bobStyle: { type: "string", enum: [...validBobs] },
+            personality: { type: "string", enum: [...validPersonalities] },
+            animEnergy: { type: "number" },
+            swaySpeed: { type: "number" },
+            hoverHeight: { type: "number" },
+            wingBeat: { type: "boolean" },
+            capeBillow: { type: "boolean" },
+            tailWag: { type: "boolean" },
             facialHair: { type: "string", enum: ["none", "stubble"] },
             realismMode: { type: "string", enum: [...validRealism] },
             skinFinish: { type: "string", enum: [...validFinishes] },
@@ -75665,49 +75856,139 @@ app.post("/api/ai/image-to-character", import_express.default.json({ limit: "10m
             eyeSparkle: { type: "number" },
             gestureIntensity: { type: "number" },
             recommendedVoice: { type: "string", enum: [...validVoices] },
+            signatureColors: { type: "array", items: { type: "string" } },
             zoom: { type: "number" },
             offsetX: { type: "number" },
             offsetY: { type: "number" }
           },
           required: [
             "characterLabel",
+            "description",
             "baseAvatarId",
+            "archetype",
             "skinTone",
             "hairColor",
             "eyeColor",
             "primaryColor",
+            "secondaryColor",
             "accentColor",
-            "realismMode",
+            "surfaceFinish",
+            "headShape",
+            "hairStyle",
+            "eyeStyle",
+            "headgear",
+            "torsoStyle",
+            "bottomStyle",
+            "backAttachment",
+            "handProp",
+            "companion",
+            "defaultClip",
+            "bobStyle",
+            "personality",
             "recommendedVoice"
           ]
         }
       }
     });
     const parsed = JSON.parse(interaction.output_text || "{}");
-    const baseAvatarId = validAvatars.includes(parsed.baseAvatarId) ? parsed.baseAvatarId : "kai";
+    const baseAvatarId = pickEnum(parsed.baseAvatarId, validAvatars, "kai");
+    const skinTone = cleanHex(parsed.skinTone, "#D4A582");
+    const hairColor = cleanHex(parsed.hairColor, "#262026");
+    const eyeColor = cleanHex(parsed.eyeColor, "#38BDF8");
+    const primaryColor = cleanHex(parsed.primaryColor, "#2563EB");
+    const secondaryColor = cleanHex(parsed.secondaryColor, "#1E293B");
+    const accentColor = cleanHex(parsed.accentColor, "#F43F5E");
+    const footwearColor = cleanHex(parsed.footwearColor, "#1F2430");
+    const emissiveColor = cleanHex(parsed.emissiveColor, accentColor);
+    const backAttachment = pickEnum(parsed.backAttachment, validBack, "none");
+    const sigRaw = Array.isArray(parsed.signatureColors) ? parsed.signatureColors.map((c) => cleanHex(c, "")).filter((c) => c.length === 7).slice(0, 5) : [];
+    const signatureColors = sigRaw.length >= 3 ? sigRaw : [primaryColor, secondaryColor, accentColor, hairColor, skinTone];
+    const characterLabel = sanitizeStr(parsed.characterLabel, 36) || "Generated 3D Avatar";
+    const description = sanitizeStr(parsed.description, 160) || "Custom procedural 3D character generated from your image with expressive animation.";
+    const blueprintId = `gen-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const generatedBlueprint = {
+      id: blueprintId,
+      name: characterLabel,
+      description,
+      source: "ai_vision",
+      archetype: pickEnum(parsed.archetype, validArchetypes, "humanoid"),
+      faceOverlayMode: "photo_hybrid",
+      proportions: {
+        heightScale: clampNum(parsed.heightScale, 0.78, 1.22, 1),
+        headScale: clampNum(parsed.headScale, 0.85, 1.48, 0.92),
+        shoulderWidth: clampNum(parsed.shoulderWidth, 0.78, 1.35, 1.02),
+        torsoWidth: clampNum(parsed.torsoWidth, 0.8, 1.28, 0.98),
+        limbThickness: clampNum(parsed.limbThickness, 0.75, 1.3, 0.98),
+        armLength: clampNum(parsed.armLength, 0.85, 1.2, 1),
+        legLength: clampNum(parsed.legLength, 0.8, 1.22, 1.02)
+      },
+      surface: {
+        finish: pickEnum(parsed.surfaceFinish, validSurfaces, "organic_skin"),
+        roughnessBias: clampNum(parsed.roughnessBias, 0, 1, 0.42),
+        metalness: clampNum(parsed.metalness, 0, 0.95, 0.02),
+        emissiveColor,
+        emissiveStrength: clampNum(parsed.emissiveStrength, 0, 1.5, 0)
+      },
+      palette: {
+        skin: skinTone,
+        primary: primaryColor,
+        secondary: secondaryColor,
+        accent: accentColor,
+        hair: hairColor,
+        eyes: eyeColor,
+        footwear: footwearColor
+      },
+      headStyle: {
+        shape: pickEnum(parsed.headShape, validHeadShapes, "oval"),
+        hairStyle: pickEnum(parsed.hairStyle, validHairStyles, "swept_hero"),
+        eyeStyle: pickEnum(parsed.eyeStyle, validEyeStyles, "realistic"),
+        headgear: pickEnum(parsed.headgear, validHeadgear, "none")
+      },
+      outfitStyle: {
+        torso: pickEnum(parsed.torsoStyle, validTorso, "bomber_jacket"),
+        bottom: pickEnum(parsed.bottomStyle, validBottom, "pants"),
+        collar: pickEnum(parsed.collarStyle, validCollar, "none")
+      },
+      backAttachment,
+      handProp: pickEnum(parsed.handProp, validProps, "none"),
+      companion: pickEnum(parsed.companion, validCompanions, "none"),
+      animationProfile: {
+        defaultClip: pickEnum(parsed.defaultClip, validClips, "idle_hero"),
+        energy: clampNum(parsed.animEnergy, 0.4, 1.5, 1),
+        swaySpeed: clampNum(parsed.swaySpeed, 0.5, 1.8, 1),
+        hoverHeight: clampNum(parsed.hoverHeight, 0, 0.28, 0),
+        wingBeat: typeof parsed.wingBeat === "boolean" ? parsed.wingBeat : backAttachment === "angel_wings" || backAttachment === "bat_wings" || backAttachment === "cyber_wings",
+        capeBillow: typeof parsed.capeBillow === "boolean" ? parsed.capeBillow : backAttachment === "cape",
+        tailWag: typeof parsed.tailWag === "boolean" ? parsed.tailWag : backAttachment === "tail_fluffy" || backAttachment === "tail_cyber",
+        bobStyle: pickEnum(parsed.bobStyle, validBobs, "heroic"),
+        personality: pickEnum(parsed.personality, validPersonalities, "heroic")
+      },
+      signatureColors
+    };
     res.json({
       source: "ai_vision",
-      characterLabel: sanitizeStr(parsed.characterLabel, 36) || "Converted 3D Character",
+      characterLabel,
       baseAvatarId,
-      skinTone: cleanHex(parsed.skinTone, "#D4A582"),
-      hairColor: cleanHex(parsed.hairColor, "#221C1A"),
-      eyeColor: cleanHex(parsed.eyeColor, "#4A3423"),
-      primaryColor: cleanHex(parsed.primaryColor, "#2563EB"),
-      accentColor: cleanHex(parsed.accentColor, "#E5484D"),
+      skinTone,
+      hairColor,
+      eyeColor,
+      primaryColor,
+      accentColor,
       facialHair: parsed.facialHair === "stubble" ? "stubble" : "none",
-      realismMode: validRealism.includes(parsed.realismMode) ? parsed.realismMode : "human",
-      skinFinish: validFinishes.includes(parsed.skinFinish) ? parsed.skinFinish : "natural",
+      realismMode: pickEnum(parsed.realismMode, validRealism, "stylized"),
+      skinFinish: pickEnum(parsed.skinFinish, validFinishes, "natural"),
       skinWarmth: clampNum(parsed.skinWarmth, 0, 1, 0.52),
-      skinDetail: clampNum(parsed.skinDetail, 0, 1, 0.68),
-      hairGloss: clampNum(parsed.hairGloss, 0, 1, 0.55),
-      eyeSparkle: clampNum(parsed.eyeSparkle, 0, 1, 0.72),
-      gestureIntensity: clampNum(parsed.gestureIntensity, 0.4, 1.4, 1),
-      recommendedVoice: validVoices.includes(parsed.recommendedVoice) ? parsed.recommendedVoice : "Puck",
+      skinDetail: clampNum(parsed.skinDetail, 0, 1, 0.62),
+      hairGloss: clampNum(parsed.hairGloss, 0, 1, 0.65),
+      eyeSparkle: clampNum(parsed.eyeSparkle, 0, 1, 0.8),
+      gestureIntensity: clampNum(parsed.gestureIntensity, 0.4, 1.4, 1.05),
+      recommendedVoice: pickEnum(parsed.recommendedVoice, validVoices, "Puck"),
       framing: {
         zoom: clampNum(parsed.zoom, 0.75, 2, 1.1),
         offsetX: clampNum(parsed.offsetX, -0.4, 0.4, 0),
         offsetY: clampNum(parsed.offsetY, -0.4, 0.4, 0.04)
-      }
+      },
+      generatedBlueprint
     });
   } catch (err) {
     res.status(502).json({
@@ -75769,47 +76050,47 @@ app.post("/api/ai/voiceover", async (req, res) => {
   const deliveryMode = req.body?.deliveryMode === "song" ? "song" : "talk";
   const ttsStyleByLang = {
     "ur-IN": {
-      talk: "Warm, natural Indian Urdu host with clear Nastaliq pronunciation, normal speaking speed, crisp continuous flow with no long pauses",
+      talk: "Warm, natural, human-sounding Indian Urdu speaker with clear Nastaliq pronunciation, relaxed conversational rhythm, authentic intonation, no robotic or exaggerated delivery",
       song: "Expressive melodic Urdu singing style, soulful catchy short-form jingle cadence with clear pronunciation",
       ttsLang: "ur-IN"
     },
     "ks-IN": {
-      talk: "Warm, authentic, natural Kashmiri (Koshur) storyteller with clear Kashmiri pronunciation, normal speaking speed, no long pauses",
+      talk: "Warm, authentic, natural human Kashmiri (Koshur) storyteller with clear pronunciation, calm conversational pacing, realistic intonation, no exaggerated or robotic tone",
       song: "Expressive melodic Kashmiri folk-inspired singing style, joyful catchy short-form jingle cadence",
       ttsLang: "ur-IN"
     },
     "pa-IN": {
-      talk: "Natural Punjabi host with clear Gurmukhi pronunciation, normal speaking speed, crisp continuous flow with no long pauses",
+      talk: "Warm, natural human Punjabi speaker with clear Gurmukhi pronunciation, authentic everyday conversational cadence, smooth flow without robotic pauses",
       song: "Upbeat melodic Punjabi singing style, joyful rhythmic catchy short-form jingle cadence",
       ttsLang: "pa-IN"
     },
     "hi-IN": {
-      talk: "Warm, crisp, natural Indian Hindi anchor with clear Devanagari pronunciation, normal speaking speed, continuous flow with no long pauses",
+      talk: "Warm, natural, human-sounding Indian Hindi speaker with clear Devanagari pronunciation, relaxed everyday conversational tone, realistic breathing and intonation, not robotic or cartoonish",
       song: "Expressive upbeat melodic Hindi singing style, joyful catchy rhythmic reel jingle cadence with clear Devanagari pronunciation",
       ttsLang: "hi-IN"
     },
     hinglish: {
-      talk: "Warm, crisp, natural Indian Hinglish host with normal speaking speed, continuous flow with no long pauses",
-      song: "Expressive upbeat melodic Hinglish singing style, catchy rhythmic reel jingle cadence",
+      talk: "Warm, natural human Indian Hinglish speaker, relaxed conversational tone, realistic pacing and intonation, not robotic or exaggerated",
+      song: "Upbeat melodic Hinglish singing style, catchy rhythmic reel jingle cadence",
       ttsLang: "hi-IN"
     },
     "en-US": {
-      talk: "Crisp, natural host with normal speaking speed and continuous flow with no long pauses",
+      talk: "Warm, natural human speaker with relaxed conversational cadence, realistic intonation and effortless phrasing, not robotic or overly theatrical",
       song: "Upbeat melodic rhythmic singing, joyful catchy short-form jingle cadence",
       ttsLang: "en-US"
     },
     "es-ES": {
-      talk: "Natural Spanish host with clear pronunciation, normal speaking speed, continuous flow with no long pauses",
+      talk: "Warm, natural human Spanish speaker with clear pronunciation, relaxed conversational tone, realistic phrasing and intonation",
       song: "Upbeat melodic Spanish singing style, joyful catchy short-form jingle cadence",
       ttsLang: "es-ES"
     },
     "fr-FR": {
-      talk: "Warm, crisp, natural French narrator with clear pronunciation, normal speaking speed, no long pauses",
+      talk: "Warm, natural human French narrator with clear pronunciation, effortless conversational pacing, realistic warmth and intonation",
       song: "Upbeat melodic French singing style, joyful catchy short-form jingle cadence",
       ttsLang: "fr-FR"
     },
     "ja-JP": {
-      talk: "Clear, natural Japanese host with crisp pronunciation, normal speaking speed, continuous flow with no long pauses",
+      talk: "Clear, warm, natural human Japanese speaker with authentic conversational cadence, realistic intonation and smooth pacing",
       song: "Upbeat melodic Japanese singing style, bright catchy short-form jingle cadence",
       ttsLang: "ja-JP"
     }
@@ -75832,7 +76113,7 @@ app.post("/api/ai/voiceover", async (req, res) => {
           annotations: [
             {
               type: "speech_metadata",
-              style: deliveryMode === "song" ? `${defaultStyle}. ${style}` : style
+              style: deliveryMode === "song" ? `${defaultStyle}. ${style}` : `${style}. Speak in a genuine, natural human voice with realistic warmth and conversational flow.`
             }
           ]
         }

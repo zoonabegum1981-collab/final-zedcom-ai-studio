@@ -1,7 +1,7 @@
 // 100% Free Client-Side Procedural Cinematic Soundtrack, Movie SFX & Foley Engine
 // Uses Web Audio OfflineAudioContext & real-time Web Audio nodes with zero external files or API cost.
 
-import type { MovieScene, SceneMood, TransitionStyle } from '../types/studio';
+import type { MovieScene, ReelSfxCue, SceneMood, TransitionStyle } from '../types/studio';
 
 export type SoundtrackMoodId =
   | 'cinematic_thriller'
@@ -21,7 +21,8 @@ export type SoundtrackMoodId =
   | 'synthwave_scifi'
   | 'romantic_sunset'
   | 'calm_meditation'
-  | 'viral_phonk_energy';
+  | 'viral_phonk_energy'
+  | 'comedy_playful';
 
 export type SoundtrackCategory =
   | 'cinematic'
@@ -435,6 +436,27 @@ export const SOUNDTRACK_MOODS: SoundtrackMoodPreset[] = [
     hasHat: true,
     arpDensity: 3,
   },
+  {
+    id: 'comedy_playful',
+    label: 'Comedy Bounce & Quirky',
+    description: 'Light bouncy major chords and cheeky plucked rhythm for funny reels and skits',
+    category: 'upbeat',
+    accentColor: '#F59E0B',
+    defaultBpm: 122,
+    chords: [
+      [60, 64, 67, 71],
+      [55, 59, 62, 67],
+      [57, 60, 64, 67],
+      [53, 57, 60, 64],
+    ],
+    bassScale: [48, 43, 45, 41],
+    padType: 'triangle',
+    arpType: 'triangle',
+    filterCutoff: 2100,
+    hasKick: true,
+    hasHat: true,
+    arpDensity: 3,
+  },
 ];
 
 function midiToFreq(midi: number): number {
@@ -465,8 +487,14 @@ export function pickSoundtrackMoodForMovie(
   if (/(kashmir|koshur|srinagar|dal lake|valley|कश्मीर|کشمیر|کشمیری|سری نگر)/.test(corpus)) {
     return 'kashmiri_valley';
   }
-  if (/(horror|ghost|haunted|scary|creep|demon|भूत|डर|خوف|بھوت)/.test(corpus)) {
+  if (/(horror|ghost|haunted|scary|creep|demon|nightmare|monster|cursed|भूत|डर|خوف|بھوت)/.test(corpus)) {
     return 'horror_dread';
+  }
+  if (/(comedy|funny|joke|laugh|prank|meme|hilarious|silly|skit|roast|कॉमेडी|मज़ाक|हंसी|مزاح)/.test(corpus)) {
+    return 'comedy_playful';
+  }
+  if (/(school|classroom|student|teacher|campus|college|friend|crowd|स्कूल|दोस्त|اسکول)/.test(corpus)) {
+    return counts.dramatic >= 2 ? 'suspense_noir' : 'lifestyle_sunny';
   }
   if (/(kids|cartoon|fairy|toy|magic|animal|children|बच्चों|कहानी|بچوں)/.test(corpus)) {
     return 'kids_wonder';
@@ -474,7 +502,7 @@ export function pickSoundtrackMoodForMovie(
   if (/(fight|combat|brawl|punch|battle|warrior|लड़ाई|जंग|لڑائی)/.test(corpus)) {
     return 'high_octane_fight';
   }
-  if (/(mystery|detective|clue|secret|spy|noir|suspense|रहस्य|सस्पेंस|راز)/.test(corpus)) {
+  if (/(mystery|detective|clue|secret|spy|noir|suspense|cliffhanger|what happens next|रहस्य|सस्पेंस|راز)/.test(corpus)) {
     return 'suspense_noir';
   }
   if (/(thriller|twist|dark|chase|danger|खतरा|अंधेरा|चोरी)/.test(corpus)) {
@@ -520,6 +548,181 @@ export function pickSoundtrackMoodForMovie(
     return 'epic_action';
   }
   return 'inspiring_doc';
+}
+
+/**
+ * Generates timed SFX cues matched to the reel's genre/mood so every generated video
+ * automatically includes appropriate background sound effects (horror dread/thunder/heartbeat,
+ * comedy pops/rewinds/sparkles, suspense risers/booms, school/crowd applause, action hits).
+ */
+export function buildAutoSfxPlanForScenes(
+  scenes: Array<Pick<MovieScene, 'mood' | 'dialogue' | 'title' | 'durationSec'>>,
+  genreOrNiche = ''
+): ReelSfxCue[] {
+  if (!scenes || scenes.length === 0) return [];
+  const mood = pickSoundtrackMoodForMovie(scenes, genreOrNiche);
+  const cues: ReelSfxCue[] = [];
+  let cursor = 0;
+
+  const isCrowdOrSchool = /(school|crowd|classroom|campus|audience|friends|स्कूल|भीड़|اسکول)/i.test(
+    `${genreOrNiche} ${scenes.map((s) => `${s.title || ''} ${s.dialogue || ''}`).join(' ')}`
+  );
+
+  for (let i = 0; i < scenes.length; i += 1) {
+    const sc = scenes[i];
+    const dur = Math.max(1.2, sc.durationSec || 3.5);
+    const isLast = i === scenes.length - 1;
+    const isFirst = i === 0;
+
+    if (mood === 'horror_dread') {
+      if (isFirst) {
+        cues.push({
+          id: `auto-sfx-h-${i}-open`,
+          sfxId: 'sfx_thunder_roll',
+          label: 'Horror Thunder',
+          timeSec: Number(cursor.toFixed(2)),
+          volume: 0.34,
+          color: '#DC2626',
+        });
+      } else if (isLast) {
+        cues.push({
+          id: `auto-sfx-h-${i}-end`,
+          sfxId: 'sfx_sub_boom',
+          label: 'Horror Cliffhanger Boom',
+          timeSec: Number(Math.max(cursor, cursor + dur - 1.1).toFixed(2)),
+          volume: 0.42,
+          color: '#DC2626',
+        });
+      } else if (i % 2 === 1) {
+        cues.push({
+          id: `auto-sfx-h-${i}-pulse`,
+          sfxId: 'sfx_heartbeat',
+          label: 'Tense Heartbeat',
+          timeSec: Number((cursor + 0.2).toFixed(2)),
+          volume: 0.32,
+          color: '#B91C1C',
+        });
+      } else {
+        cues.push({
+          id: `auto-sfx-h-${i}-rise`,
+          sfxId: 'sfx_reverse_riser',
+          label: 'Creepy Riser',
+          timeSec: Number(cursor.toFixed(2)),
+          volume: 0.26,
+          color: '#991B1B',
+        });
+      }
+    } else if (mood === 'comedy_playful') {
+      if (isFirst) {
+        cues.push({
+          id: `auto-sfx-c-${i}-pop`,
+          sfxId: 'sfx_ui_pop',
+          label: 'Comedy Pop',
+          timeSec: Number(cursor.toFixed(2)),
+          volume: 0.36,
+          color: '#F59E0B',
+        });
+      } else if (isLast) {
+        cues.push({
+          id: `auto-sfx-c-${i}-end`,
+          sfxId: 'sfx_applause_swell',
+          label: 'Laugh & Applause',
+          timeSec: Number(Math.max(cursor, cursor + dur - 1.3).toFixed(2)),
+          volume: 0.28,
+          color: '#F59E0B',
+        });
+      } else {
+        cues.push({
+          id: `auto-sfx-c-${i}-mid`,
+          sfxId: i % 2 === 1 ? 'sfx_vinyl_rewind' : 'sfx_sparkle_reveal',
+          label: i % 2 === 1 ? 'Comic Rewind' : 'Punchline Sparkle',
+          timeSec: Number((cursor + 0.15).toFixed(2)),
+          volume: 0.3,
+          color: '#FBBF24',
+        });
+      }
+    } else if (mood === 'suspense_noir' || mood === 'cinematic_thriller') {
+      if (isFirst) {
+        cues.push({
+          id: `auto-sfx-s-${i}-open`,
+          sfxId: 'sfx_bass_riser',
+          label: 'Suspense Riser',
+          timeSec: Number(cursor.toFixed(2)),
+          volume: 0.32,
+          color: '#E5484D',
+        });
+      } else if (isLast) {
+        cues.push({
+          id: `auto-sfx-s-${i}-cliff`,
+          sfxId: 'sfx_braam_impact',
+          label: 'Cliffhanger Hit',
+          timeSec: Number(Math.max(cursor, cursor + dur - 1.0).toFixed(2)),
+          volume: 0.38,
+          color: '#E5484D',
+        });
+      } else {
+        cues.push({
+          id: `auto-sfx-s-${i}-beat`,
+          sfxId: sc.mood === 'dramatic' ? 'sfx_heartbeat' : 'sfx_cinematic_whoosh',
+          label: sc.mood === 'dramatic' ? 'Suspense Heartbeat' : 'Scene Whoosh',
+          timeSec: Number(cursor.toFixed(2)),
+          volume: 0.28,
+          color: '#94A3B8',
+        });
+      }
+    } else if (mood === 'epic_action' || mood === 'high_octane_fight' || mood === 'viral_phonk_energy') {
+      cues.push({
+        id: `auto-sfx-a-${i}`,
+        sfxId: isFirst ? 'sfx_braam_impact' : isLast ? 'sfx_bass_drop_hit' : 'sfx_whip_whoosh',
+        label: isFirst ? 'Action Open Hit' : isLast ? 'Finale Drop' : 'Whip Whoosh',
+        timeSec: Number(cursor.toFixed(2)),
+        volume: 0.34,
+        color: '#F97316',
+      });
+    } else if (mood === 'synthwave_scifi' || mood === 'tech_pulse') {
+      cues.push({
+        id: `auto-sfx-t-${i}`,
+        sfxId: isFirst ? 'sfx_glitch_burst' : isLast ? 'sfx_sparkle_reveal' : 'sfx_airy_glide',
+        label: isFirst ? 'Tech Glitch' : isLast ? 'Reveal Chime' : 'Smooth Glide',
+        timeSec: Number(cursor.toFixed(2)),
+        volume: 0.26,
+        color: '#3B82F6',
+      });
+    } else if (isCrowdOrSchool && isFirst) {
+      cues.push({
+        id: `auto-sfx-sc-${i}-open`,
+        sfxId: 'sfx_applause_swell',
+        label: 'Crowd Reaction',
+        timeSec: Number(cursor.toFixed(2)),
+        volume: 0.26,
+        color: '#10B981',
+      });
+    } else if (isFirst || i === scenes.length - 1 || i % 2 === 1) {
+      cues.push({
+        id: `auto-sfx-g-${i}`,
+        sfxId: isFirst ? 'sfx_cinematic_whoosh' : isLast ? 'sfx_sparkle_reveal' : 'sfx_airy_glide',
+        label: isFirst ? 'Scene Intro' : isLast ? 'Outro Shine' : 'Transition Glide',
+        timeSec: Number(cursor.toFixed(2)),
+        volume: 0.24,
+        color: '#38BDF8',
+      });
+    }
+
+    if (isCrowdOrSchool && isLast && mood !== 'comedy_playful') {
+      cues.push({
+        id: `auto-sfx-sc-${i}-end`,
+        sfxId: 'sfx_applause_swell',
+        label: 'Crowd Cheer',
+        timeSec: Number(Math.max(cursor, cursor + dur - 1.2).toFixed(2)),
+        volume: 0.28,
+        color: '#10B981',
+      });
+    }
+
+    cursor += dur;
+  }
+
+  return cues;
 }
 
 export function encodeWavStereo(buffer: AudioBuffer): Blob {

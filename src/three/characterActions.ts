@@ -140,41 +140,41 @@ export function applyCharacterActionPose(
   let torsoLeanX = 0;
 
   if (action === 'walk_in') {
-    const startOffset = isSecondary ? 0.55 : 0.95;
+    const startOffset = isSecondary ? 0.36 : 0.62;
     if (walkDirection === 'to_camera') {
-      targetZ = baseZ - (1 - ease) * 0.95;
+      targetZ = baseZ - (1 - ease) * 0.78;
       targetYaw = baseYaw;
     } else if (walkDirection === 'center') {
-      targetZ = baseZ - (1 - ease) * 0.45;
+      targetZ = baseZ - (1 - ease) * 0.42;
     } else {
       targetX = baseX - sign * (1 - ease) * startOffset;
-      targetYaw = THREE.MathUtils.lerp(sign * 0.72, baseYaw, Math.min(1, ease * 1.25));
+      targetYaw = THREE.MathUtils.lerp(sign * 0.62, baseYaw, Math.min(1, ease * 1.25));
     }
     walkingBlend = prog < 0.86 ? 1 : Math.max(0, (1 - prog) / 0.14);
     torsoLeanX = 0.06 * walkingBlend;
   } else if (action === 'walk_out') {
-    const endOffset = isSecondary ? 0.5 : 0.92;
+    const endOffset = isSecondary ? 0.34 : 0.56;
     if (walkDirection === 'to_camera') {
-      targetZ = baseZ + ease * 0.72;
+      targetZ = baseZ + ease * 0.58;
     } else if (walkDirection === 'center') {
-      targetZ = baseZ - ease * 0.65;
+      targetZ = baseZ - ease * 0.58;
       targetYaw = THREE.MathUtils.lerp(baseYaw, Math.PI * 0.92, ease);
     } else {
       targetX = baseX + sign * ease * endOffset;
-      targetYaw = THREE.MathUtils.lerp(baseYaw, sign * 0.82, Math.min(1, ease * 1.4));
+      targetYaw = THREE.MathUtils.lerp(baseYaw, sign * 0.68, Math.min(1, ease * 1.4));
     }
     walkingBlend = prog > 0.1 ? 1 : prog / 0.1;
     torsoLeanX = 0.07 * walkingBlend;
   } else if (action === 'walk_across') {
-    const travel = isSecondary ? 0.36 : 0.58;
+    const travel = isSecondary ? 0.22 : 0.38;
     if (walkDirection === 'to_camera') {
-      targetZ = baseZ - 0.35 + ease * 0.7;
+      targetZ = baseZ - 0.3 + ease * 0.58;
     } else if (walkDirection === 'center') {
-      targetX = baseX + Math.sin(elapsed * 0.7) * 0.22;
-      targetYaw = baseYaw + Math.cos(elapsed * 0.7) * 0.18;
+      targetX = baseX + Math.sin(elapsed * 0.7) * 0.18;
+      targetYaw = baseYaw + Math.cos(elapsed * 0.7) * 0.16;
     } else {
       targetX = baseX + sign * (-travel + ease * travel * 2);
-      targetYaw = baseYaw + sign * 0.36;
+      targetYaw = baseYaw + sign * 0.3;
     }
     walkingBlend = 0.95;
     torsoLeanX = 0.055;
@@ -184,19 +184,23 @@ export function applyCharacterActionPose(
     walkingBlend = 1;
     torsoLeanX = 0.16;
     if (walkDirection === 'to_camera') {
-      targetZ = baseZ - 0.3 + Math.sin(ease * Math.PI) * 0.55;
+      targetZ = baseZ - 0.26 + Math.sin(ease * Math.PI) * 0.45;
     } else if (walkDirection !== 'center') {
-      const span = isSecondary ? 0.3 : 0.55;
+      const span = isSecondary ? 0.2 : 0.38;
       targetX = baseX + sign * (-span + ease * span * 2);
-      targetYaw = baseYaw + sign * 0.44;
+      targetYaw = baseYaw + sign * 0.38;
     }
   } else if (action === 'think') {
     // Gentle thoughtful pacing sway
-    targetX = baseX + Math.sin(elapsed * 0.65) * (isSecondary ? 0.04 : 0.09);
+    targetX = baseX + Math.sin(elapsed * 0.65) * (isSecondary ? 0.04 : 0.08);
     walkingBlend = Math.abs(Math.cos(elapsed * 0.65)) * 0.18;
     strideFreq = 3.2;
     strideAmp = 0.18;
   }
+
+  // Keep actors inside the coordinated camera stage zone
+  targetX = THREE.MathUtils.clamp(targetX, -0.95, 0.95);
+  targetZ = THREE.MathUtils.clamp(targetZ, -1.0, 0.68);
 
   // Natural contrapposto weight shift when standing (humans never freeze symmetrically!)
   const phaseSalt = isSecondary ? 1.9 : 0;

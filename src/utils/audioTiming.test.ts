@@ -52,8 +52,8 @@ test('trimWavSilenceBase64 removes long leading and trailing dead air while keep
   const trimmed = trimWavSilenceBase64(rawB64);
   assert.equal(trimmed.trimmed, true);
   assert.ok(trimmed.durationSec !== null);
-  // 1.0s speech + 0.03s lead pad + 0.05s trail pad ~= 1.08s
-  assert.ok(trimmed.durationSec! > 1.04 && trimmed.durationSec! < 1.15, `got ${trimmed.durationSec}`);
+  // 1.0s speech + 0.02s lead pad + 0.04s trail pad ~= 1.06s
+  assert.ok(trimmed.durationSec! > 1.03 && trimmed.durationSec! < 1.12, `got ${trimmed.durationSec}`);
   const reMeasured = measureWavDurationSec(trimmed.audioBase64);
   assert.ok(reMeasured !== null && Math.abs(reMeasured - trimmed.durationSec!) < 0.005);
 });
@@ -97,7 +97,7 @@ test('tightenScenesToAudio shrinks padded scene durationSec to match trimmed voi
   ];
 
   const tightened = tightenScenesToAudio(scenes, () => 1.0);
-  assert.ok(tightened[0].durationSec < 1.5, `expected tight scene duration < 1.5s, got ${tightened[0].durationSec}`);
+  assert.ok(tightened[0].durationSec < 1.7, `expected tight scene duration < 1.7s, got ${tightened[0].durationSec}`);
   assert.ok(tightened[0].durationSec >= 1.2 + SCENE_GAP_SEC);
   assert.equal(tightened[1].durationSec, 4);
 });

@@ -22,6 +22,8 @@ interface AgentsViewProps {
   insights: StoryPerformanceInsights;
   onCreateSeries: (title: string, genre: AutoPilotGenre, worldLore: string) => void;
   onDeleteSeries: (id: string) => void;
+  onGenerateSeasonEpisodes: (count: 3 | 5 | 7) => Promise<void>;
+  onUploadNextEpisode: () => Promise<void>;
   onUpdateAutoPilotConfig: (patch: Partial<AutoPilotConfig>) => void;
   onLaunchAutoPilot: () => void;
   onCancelAutoPilot: () => void;
@@ -43,6 +45,8 @@ export function AgentsView({
   insights,
   onCreateSeries,
   onDeleteSeries,
+  onGenerateSeasonEpisodes,
+  onUploadNextEpisode,
   onUpdateAutoPilotConfig,
   onLaunchAutoPilot,
   onCancelAutoPilot,
@@ -84,6 +88,8 @@ export function AgentsView({
         insights={insights}
         onCreateSeries={onCreateSeries}
         onDeleteSeries={onDeleteSeries}
+        onGenerateSeasonEpisodes={onGenerateSeasonEpisodes}
+        onUploadNextEpisode={onUploadNextEpisode}
         onUpdateConfig={onUpdateAutoPilotConfig}
         onLaunchNow={onLaunchAutoPilot}
         onCancel={onCancelAutoPilot}
